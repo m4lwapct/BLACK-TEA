@@ -1,0 +1,117 @@
+resolution	Picture	Restart	Resolution	3840x2400|3840x2160|3440x1440|2560x1600|2560x1440|1920x1200|1920x1080|1680x1050|1664x936|1280x800|1280x720	Output size the title renders at: its window, its back buffers and the targets sized from the output (the render size is a part of it).
+display_mode	Picture	Live	Window mode	borderless|windowed	Borderless: fills the whole monitor with Direct Flip and instant Alt+Tab (default). Windowed: standard movable window with a frame. Alt+Enter toggles while playing.
+hdr	Picture	Restart	HDR10	off|on	HDR10 output (BT.2020 PQ). Requires Windows HDR turned on for your display; falls back cleanly to SDR otherwise.
+frame_rate	Picture	Live	Frame-rate cap	20|30|40|60	Frames a second the title aims for: the frame interval it asks for and the least step of its game clock.
+upscaler	Picture	Reset	Upscaler	off|dlss|fsr|xess	Game Default (TAAU) uses the game's upscaler. At 1920x1080 it renders at 1280x720. Select DLSS, FSR or XeSS to change the render scale.
+upscaler_mode	Picture	Reset	Upscaler mode	native|ultra quality|quality|balanced|performance|ultra performance	Native uses DLAA with DLSS. Series S supports up to 2560x1440 (experimental). At 1920x1080, Quality renders at 1280x720.
+upscaler_sharpening	Picture	Live	Upscaler sharpening	off|0.1|0.2|0.3|0.4|0.5|0.6|0.7|0.8|0.9|1	Sharpening strength for the upscaled picture (off to 1.0): runs AMD RCAS or CAS under DLSS, FSR's own RCAS under FSR, none with the title's own upscaler.
+upscaler_sharpener	Picture	Live	DLSS sharpener	rcas|cas	Sharpening filter used with DLSS: AMD RCAS (anti-ringing + denoise, default) or AMD CAS (contrast-adaptive micro-contrast). Switches live.
+ray_reconstruction	Picture	Live	Ray Reconstruction	off|on	Use DLSS to denoise ray-traced reflections and shadows. Requires nvngx_dlssd.dll. The title's spatial filters are configured at startup.
+neural_rendering	Picture	Live	Neural Rendering (DLSS 5)	off|on	Off by default. Native Windows + upscaler. Get Runtimes in System. RTX 50 uses NVIDIA-signed NGX. RTX 20/30/40 uses hash-pinned openNR.
+neural_rendering_scale	Picture	Live	Neural Rendering resolution	100%|75%|50%|25%	Sets the model resolution. Lower settings reduce GPU work and fine detail. The display resolution stays the same.
+frame_generation	Picture	Live	Frame generation	off|2x|3x|4x	Pictures generated between the title's frames: one, two or three to each (2x to 4x; FSR is 2x; XeSS is 2x on NVIDIA/AMD and up to 4x on Intel Arc). Needs DLSS, FSR or XeSS upscaling.
+frame_generator	Picture	Live	Frame generator	dlss|fsr|xess	What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker), AMD FSR (2x on any card), or Intel XeSS (2x on NVIDIA/AMD, 2x-4x on Intel Arc; libxess_fg.dll + libxell.dll in xess\ beside vodka.exe; takes effect on restart).
+reflex	Picture	Live	NVIDIA Reflex	off|on|boost	The driver starts each frame's game tick as late as the card can take the frame, so what the pad does shows sooner. Boost also holds the card at its highest clock. NVIDIA cards.
+frame_warp	Picture	Live	Reflex 2 Frame Warp	off|on	Experimental. Warps the 3D view to your aim. RTX, nvngx_latewarp.dll and an upscaler. Alone or with DLSS FG, not FSR/XeSS FG. Off by default.
+frame_warp_reach	Picture	Live	Frame Warp reach	1.0|1.5|1.9|2.5|3.0|4.0	Degrees Frame Warp may turn a frame (less in 3rd person, vehicles, low FPS). Above 1.9 leaves NGX's cleanest kernel: more edge smear.
+texture_detail	Picture	Live	Texture detail	full|1 level down|2 levels down	Streamed textures one or two levels coarser than the title asks for, at every distance: each level down takes about three quarters off the nearest textures' memory on the card. For a card whose memory fills (the VRAM row of the panel, F9).
+depth_of_field	Picture	Restart	Depth of field	off|on	Experimental. Off: no depth-of-field blur, everything stays in focus.
+first_person	Picture	Live	First-person view	off|on	Switches to the character's view on foot and while driving. F7 also toggles it. Game build 1.0.2.1 only.
+first_person_fov	Picture	Live	First-person FOV	70|71|72|73|74|75|76|77|78|79|80|81|82|83|84|85|86|87|88|89|90|91|92|93|94|95|96|97|98|99|100|101|102|103|104|105|106|107|108|109|110|111|112|113|114|115|116|117|118|119|120	Base horizontal field of view at 16:9. Zoom still works.
+vignette	Picture	Restart	Vignette	off|on	Experimental. Off: the corners of the picture are not darkened (the final pass runs a little slower).
+aim_vignette	Picture	Restart	Aim and speed vignette	off|on	Experimental, game build 1.0.2.1 only. Off: no dark vignette when aiming or moving fast; the exposure then stays as it is too.
+dark_edges	Picture	Restart	Dark screen edges	off|on	Experimental, partial: if square blocks show, turn it back on. Off: the top, bottom and sides are not darkened.
+heat_haze	Picture	Restart	Heat haze	off|on	Experimental. Off: skips heat shimmer distortion while keeping sky and atmosphere intact.
+draw_scale	Picture	Live	Draw distance scale	20%|30%|40%|50%|60%|70%|80%|90%|100%|125%|150%	Scales object and grass detail distances and raises small-object culling below 100% to cut CPU draw calls live.
+crowd_density	Picture	Live	Crowd density	0%|10%|25%|40%|50%|65%|75%|85%|100%|125%|150%	Scales ambient pedestrian and scenario spawn density live (0% to 150%) to cut CPU AI and draw load (1.0.2.1).
+traffic_density	Picture	Live	Traffic density	0%|10%|25%|40%|50%|65%|75%|85%|100%|125%|150%	Scales road and parked vehicle spawn density live (0% to 150%) to cut CPU simulation and draw load (1.0.2.1).
+scaling_mode	Picture	Reset	Render scale (title's)	1/1|1/2|2/3|3/4|4/5|5/6|7/8|9/10|11/12|14/15|29/30	The title's own render size as a part of the output size; while DLSS or FSR upscales its size is used instead.
+taa	Picture	Reset	Temporal anti-aliasing	0|1|2	The title's temporal anti-aliasing: 0 turns it off, above 0 on (1 is the title's default).
+motion_blur	Picture	Reset	Motion blur	off|on	The title's motion blur.
+motion_blur_limit	Picture	Live	Motion blur limit	4|8|12|16|24|32	Longest blur, the limit of the motion blur's length (the title's default is 16).
+motion_blur_scale	Picture	Live	Motion blur scale	0.25|0.5|0.75|1|1.5|2	Strength of the motion blur, a factor on its length (the title's default is 1).
+gamma	Picture	Live	Gamma	0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30	The picture's gamma, 2.4 at the title's default of 15 (gamma x 0.0533 + 1.6).
+sync_interval	Picture	Reset	Sync interval	1|2|3|4	Display refreshes a frame; it sets the frame rate only while the frame-rate cap is 0.
+rain_fix	Picture	Live	Rain Fix override (F10)	off|on	Default follows the launcher. On or Off overrides it immediately. Missions and cutscenes keep their own rain.
+panel_scale	Picture	Live	Performance overlay size	75%|100%|125%|150%|200%	Resize the F9 performance overlay and its text. Large sizes shrink to fit the screen.
+desired_fps	Untested	Live	Desired frame rate	30|40|60	A frame rate the title keeps beside the cap; no reader of it was found.
+directional_shadow_quality	Untested	Reset	Sun shadow quality	low|medium|high|ultra	Quality of the sun's shadows.
+global_illumination_quality	Untested	Reset	Global illumination quality	low|medium|high|ultra	Quality of the global illumination.
+graphics_quality_preset	Untested	Live	Graphics quality preset	0|1|2|3	The title's graphics preset number; no reader of it was found.
+lighting_quality	Untested	Live	Lighting quality	low|medium|high|ultra	Quality of the lighting.
+local_shadow_quality	Untested	Reset	Local shadow quality	low|medium|high|ultra	Quality of the shadows of local lights.
+mirror_quality	Untested	Reset	Mirror quality	low|medium|high|ultra	Quality of mirror reflections.
+particle_quality	Untested	Live	Particle quality	low|medium|high|ultra	Quality of particles.
+reflection_quality	Untested	Restart	Reflection quality	low|medium|high|ultra	Quality of reflections.
+subsurface_scatter_quality	Untested	Reset	Subsurface scattering	low|medium|high|ultra	Quality of subsurface scattering (skin and the like).
+tessellation	Untested	Live	Tessellation	low|medium|high|ultra	Tessellation level.
+texture_quality	Untested	Live	Texture quality	low|medium|high|ultra	Texture quality; no reader of it was found.
+volumetrics_quality	Untested	Live	Volumetrics quality	low|medium|high|ultra	Quality of volumetric effects (fog, light shafts).
+water_quality	Untested	Live	Water quality	low|medium|high|ultra	Quality of water.
+async_compute_enabled	Untested	Live	Asynchronous compute	off|on	Lets the title run work on its asynchronous compute queue.
+alpha_transmission	Untested	Live	Light through thin surfaces	low|medium|high|ultra	Quality of light through thin surfaces (leaves, cloth).
+bvh_quality	Untested	Live	Ray-tracing structure quality	low|medium|high|ultra	Quality of the ray-tracing structures.
+damage_models_enabled	Untested	Live	Damage models	off|on	Damage models of vehicles and objects.
+decal_quality	Untested	Live	Decal quality	low|medium|high|ultra	Quality of decals.
+decoration_resolution_shift	Untested	Reset	Decoration texture shift	0|1|2|3	Resolution of decoration textures, as a power-of-two shift down.
+deepsurface_quality	Untested	Reset	Deep surface quality	low|medium|high|ultra	Quality of deep surfaces (snow, mud, sand that deforms).
+directional_screen_space_shadow_quality	Untested	Live	Sun screen-space shadows	0|1|2|3	Quality of the sun's screen-space shadows.
+fur_display_quality	Untested	Live	Fur display quality	low|medium|high|ultra	Quality of fur.
+grass_lod	Untested	Live	Grass detail distance	0.25|0.5|0.75|1|1.5|2|4	Distance scale of grass detail.
+hair_gpu_memory_budget	Untested	Live	Hair memory budget	low|medium|high|ultra	Memory budget of hair on the card.
+hair_simulation_quality	Untested	Live	Hair simulation quality	low|medium|high|ultra	Quality of the hair simulation.
+lod_scale	Untested	Live	Object detail distance	0.25|0.5|0.75|1|1.5|2|4	Distance scale of object detail.
+tex_lod_scale_global	Untested	Live	Texture distance, all	0.25|0.5|0.75|1|1.5|2|4	Texture detail distance scale, all textures.
+tex_lod_scale_mat_high	Untested	Live	Texture distance, high mat.	0.0625|0.125|0.1875|0.25|0.375|0.5|1	Texture detail distance scale, high-detail materials.
+tex_lod_scale_mat_med	Untested	Live	Texture distance, medium mat.	0.125|0.25|0.375|0.5|0.75|1|2	Texture detail distance scale, medium-detail materials.
+tex_lod_scale_mat_low	Untested	Live	Texture distance, low mat.	0.25|0.5|0.75|1|1.5|2|4	Texture detail distance scale, low-detail materials.
+tex_lod_scale_buildings	Untested	Live	Texture distance, buildings	0.25|0.5|0.75|1|1.5|2|4	Texture detail distance scale, buildings.
+tex_lod_scale_objects	Untested	Live	Texture distance, objects	0.25|0.5|0.75|1|1.5|2|4	Texture detail distance scale, objects.
+tex_lod_scale_hd	Untested	Live	Texture distance, HD models	0.25|0.5|0.75|1|1.5|2|4	Texture detail distance scale, high-detail models.
+tex_lod_scale_orphan_hd	Untested	Live	Texture distance, lone HD	0.25|0.5|0.75|1|1.5|2|4	Texture detail distance scale, high-detail models without a parent.
+tex_lod_scale_lod	Untested	Live	Texture distance, distant	0.5|1|1.5|2|3|4|8	Texture detail distance scale, distant models.
+tex_lod_scale_slod1	Untested	Live	Texture distance, far 1	1|2|3|4|6|8|16	Texture detail distance scale, far models, level 1.
+tex_lod_scale_slod2	Untested	Live	Texture distance, far 2	2|4|6|8|12|16|32	Texture detail distance scale, far models, level 2.
+tex_lod_scale_slod3	Untested	Live	Texture distance, far 3	4|8|12|16|24|32|64	Texture detail distance scale, far models, level 3.
+tex_lod_scale_slod4	Untested	Live	Texture distance, far 4	8|16|24|32|48|64|128	Texture detail distance scale, far models, level 4.
+small_cull_threshold	Untested	Live	Small object cull size	0|0.5|1|2|4	Size under which small objects are not drawn.
+max_tex_upgrades_per_frame	Untested	Live	Texture upgrades a frame	1|2|5|10|20|40	Texture detail upgrades the streamer makes a frame at most.
+texture_streaming_quality	Untested	Live	Texture streaming quality	low|medium|high|ultra	Quality of texture streaming.
+lens_flares_screen_res_div_exponent	Untested	Live	Lens flare resolution shift	0|1|2|3|4	Resolution of lens flares, as a power-of-two division of the screen.
+ped_max_texture_quality	Untested	Live	People texture limit	low|medium|high|ultra	Highest texture quality of people.
+ped_prop_max_texture_quality	Untested	Live	People props texture limit	low|medium|high|ultra	Highest texture quality of people's props.
+pom_quality	Untested	Live	Parallax occlusion quality	low|medium|high|ultra	Quality of parallax occlusion mapping.
+rt_directional_shadows	Untested	Live	Ray-traced sun shadows	low|medium|high|ultra	Ray-traced shadows of the sun.
+rt_local_shadows	Untested	Live	Ray-traced local shadows	low|medium|high|ultra	Ray-traced shadows of local lights.
+rt_lod_light_shadows	Untested	Live	Ray-traced distant lights	off|on	Ray-traced shadows of distant lights.
+rt_dynamic_shadows	Untested	Live	Ray-traced moving shadows	off|on	Ray-traced shadows of moving objects.
+shadow_alpha_shadow_quality	Untested	Live	See-through shadow quality	low|medium|high|ultra	Quality of shadows of see-through surfaces.
+shadow_alpha_tinted_shadows	Untested	Live	Tinted see-through shadows	off|on	Tinted shadows of see-through surfaces.
+shadow_grass_shadows	Untested	Live	Grass shadows	low|medium|high|ultra	Quality of grass shadows.
+shadow_long_shadows	Untested	Live	Long shadows	off|on	Long shadows.
+shadow_particle_shadows	Untested	Live	Particle shadows	off|on	Shadows of particles.
+shadow_soft_shadows	Untested	Reset	Soft shadows	low|medium|high|ultra	Soft shadows.
+sharpen_intensity	Untested	Live	Sharpening strength (adv.)	0|0.25|0.5|0.75|1|1.25|1.5|2	A second sharpening strength, of the advanced part; no reader of it was found.
+ssro_sample_count	Untested	Live	Screen-space samples	1|2|4|8	Samples of the screen-space reflection and occlusion.
+transfer_queues_enabled	Untested	Live	Transfer queues	off|on	Lets the title use its transfer queues.
+tree_quality	Untested	Live	Tree quality	low|medium|high|ultra	Quality of trees.
+tree_tessellation_enabled	Untested	Live	Tree tessellation	off|on	Tessellation of trees.
+imposter_quality	Untested	Live	Imposter quality	low|medium|high|ultra	Quality of imposters (flat stand-ins for distant objects).
+vehicle_lod_bias	Untested	Live	Vehicle detail bias	-1|-0.5|0|0.5|1	Detail bias of vehicles.
+vehicle_max_texture_quality	Untested	Live	Vehicle texture limit	low|medium|high|ultra	Highest texture quality of vehicles.
+vehicle_hd_count	Untested	Live	High-detail vehicles	0|1|2|3|4|6|8	Vehicles in high detail at once.
+volumetrics_lighting_quality	Untested	Reset	Volumetric lighting quality	low|medium|high|ultra	Quality of the lighting of volumetric effects.
+volumetrics_raymarch_resolution_unclamped	Untested	Reset	Volumetric full resolution	off|on	Ray marching of volumetric effects at an unclamped resolution.
+water_lighting_quality	Untested	Reset	Water lighting quality	low|medium|high|ultra	Quality of the lighting of water.
+water_reflection_res_x	Untested	Live	Water reflection width	256|512|1024|2048	Width of the water reflection.
+water_reflection_res_y	Untested	Live	Water reflection height	128|256|512|1024	Height of the water reflection.
+water_reflection_ssr	Untested	Live	Water screen-space reflection	off|on	Screen-space reflections on water.
+water_simulation_quality	Untested	Reset	Water simulation quality	low|medium|high|ultra	Quality of the water simulation.
+water_surface_wave_sim_quality	Untested	Live	Water wave simulation	low|medium|high|ultra	Quality of the water surface wave simulation.
+water_tessellation_quality	Untested	Live	Water tessellation	low|medium|high|ultra	Tessellation of water.
+weapon_max_texture_quality	Untested	Live	Weapon texture limit	low|medium|high|ultra	Highest texture quality of weapons.
+world_height_shadow_quality	Untested	Live	Height-map shadow quality	0|1|2|3	Quality of the world height-map shadows.
+map_msaa	Untested	Live	Map multisampling	off|on	Multisampling of the map.
+vrs_enabled	Untested	Live	Variable-rate shading	off|on	Variable-rate shading.
+timecycle_quality	Untested	Live	Time-of-day quality	low|medium|high|ultra	Quality of the time-of-day effects.
+manual_mip_bias	Untested	Live	Texture level bias	-2|-1|-0.5|0|0.5|1	Texture level bias added by hand (below 0 sharper, above 0 blurrier).

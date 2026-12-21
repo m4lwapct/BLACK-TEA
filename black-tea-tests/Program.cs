@@ -1,0 +1,580 @@
+using BlackTea;
+using System.IO;
+using System.Text;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+
+class Tests
+{
+    static int checks;
+    static void Check(bool pass,string name)
+    {
+        if(!pass)throw new Exception(name);
+        Console.WriteLine("OK "+name);checks++;
+    }
+    static void Reject(Action operation,string name)
+    {
+        try{ operation(); }
+        catch(InvalidDataException){Check(true,name);return;}
+        throw new Exception("accepted "+name);
+    }
+    static string Fake(string root,string content,int day)
+    {
+        var path=Path.Combine(root,Saves.Account,Saves.Service,"SARC0000~f3a9b4e1a0576c96","v1");
+        Directory.CreateDirectory(path);
+        using var w=new BinaryWriter(File.Create(Path.Combine(path,"manifest")));
+        foreach(var f in new[]{"SARC0000","SARC0000","Save Game Data","Save Game Header"})
+        {
+            byte[] data=Encoding.UTF8.GetBytes(f);
+            w.Write(data.Length);w.Write(data);
+        }
+        File.WriteAllBytes(Path.Combine(path,"blobs"),BitConverter.GetBytes(2));
+        File.WriteAllText(Path.Combine(path,"0"),content);
+        File.SetLastWriteTimeUtc(Path.Combine(path,"0"),new DateTime(2026,1,day,0,0,0,DateTimeKind.Utc));
+        File.WriteAllText(Path.Combine(path,"1"),"header");
+        return path;
+    }
+
+    [STAThread]
+    static void Main(string[] args)
+    {
+        if(args.Contains("--child"))
+        {
+            if(args.Contains("--window"))
+            {
+                var app=new Application();
+                var w=new Window { ShowInTaskbar=true, Width=40,Height=40,Left=-30000,Top=-30000,Opacity=0,ShowActivated=false };
+                w.Loaded+=(_,_)=>Console.WriteLine("ready");
+                app.Run(w);
+            }
+            else Thread.Sleep(15000);
+            return;
+        }
+        string tmp=Directory.CreateTempSubdirectory("black-tea-test-").FullName;
+        try
+        {
+            var a=Path.Combine(tmp,"a");
+            var b=Path.Combine(tmp,"b");
+            var to=Path.Combine(tmp,"out","saves");
+            var dir=Fake(a,"v1",1); Fake(b,"v2",2);
+            var first=Saves.Inspect(a);
+            var second=Saves.Inspect(b);
+            Check(Saves.Import(first,to,null) && Saves.Inspect(to).Same(first),"first import");
+            Check(!Saves.Import(first,to,first),"identical is a no-op");
+            Reject(()=>Saves.Import(first,a,null),"same source and destination");
+            Reject(()=>Saves.Import(second,to,null),"target changed");
+            Check(Saves.Import(second,to,first),"replace after snapshot");
+            var backup=Saves.LatestBackup(to)!;
+            Check(Saves.Inspect(backup).Same(first),"backup preserves old hashes");
+            Reject(()=>Saves.Import(first,to,second),"older input");
+            Check(Saves.Import(Saves.Inspect(backup),to,second,true) && Saves.Inspect(to).Same(first),"restore");
+            Check(Saves.Inspect(Saves.LatestBackup(to)!).Same(second),"restore is reversible");
+            File.WriteAllText(Path.Combine(dir,"0"),"changed");
+            Reject(()=>Saves.Import(first,to,first),"source changed during preview");
+            File.WriteAllBytes(Path.Combine(dir,"blobs"),BitConverter.GetBytes(3));
+            Reject(()=>Saves.Inspect(a),"invalid count");
+            File.Delete(Path.Combine(dir,"blobs"));
+            Check(Saves.Inspect(a).Slots==1,"manifest without count");
+            File.Delete(Path.Combine(dir,"1"));
+            Reject(()=>Saves.Inspect(a),"missing payload");
+            Check(Saves.Inspect(to).Same(first),"destination intact");
+            var gpu=Gpu.Detect();
+            int configIndex=Array.IndexOf(args,"--config-home");
+            var p=Preferences.Load(gpu,configIndex>=0 ? args[configIndex+1] : null);
+            Console.WriteLine($"GPU memory {gpu.MiB} MiB");
+            Check(new Gpu("NVIDIA GeForce RTX 3080",10000).MaxGeneration==1 &&
+                new Gpu("NVIDIA GeForce RTX 4070 Ti",12000).MaxGeneration==2 &&
+                new Gpu("NVIDIA GeForce RTX 5080",12000).MaxGeneration==4,"generation bounds");
+            var fresh=Preferences.Load(new Gpu("NVIDIA GeForce RTX 3050",4096),Path.Combine(tmp,"new"));
+            Check(fresh.Pick("pcPreset")=="Minimum" && fresh.FG==1 && !fresh.Neural,"new low-memory setup");
+            var pictureFile=Path.Combine(tmp,"sample.ini");
+            File.WriteAllText(pictureFile,"[picture]\ntexture_detail = full\ngamma = 17\nmotion_blur = off\ntraffic_density = 50%\nupscaler = fsr\nframe_generation = 4x\nmods = On\ngame = private\nlod_scale = 1\nvignette = bad\n");
+            var validated=PictureTransfer.Load(pictureFile);
+            Check(validated.Count==4 && validated["gamma"]=="17","only valid portable picture fields");
+            var migrated=PictureTransfer.Apply(fresh,validated);
+            Check(migrated.Detail==1 && migrated.FG==fresh.FG && migrated.Game==fresh.Game && !fresh.Overrides.ContainsKey("gamma") && migrated.Overrides["gamma"]=="17","isolated picture import");
+            var portable=PictureTransfer.Export(Profile.Parse(File.ReadAllText(pictureFile)));
+            Check(Profile.Parse(portable).Count==4 && !portable.Contains("private") && !portable.Contains("mods"),"private data excluded from profile");
+            Reject(()=>PictureTransfer.Load(WriteInvalid(tmp)),"reject unrelated settings files");
+            static string WriteInvalid(string tmp){var f=Path.Combine(tmp,"invalid.ini");File.WriteAllText(f,"mods=On\ngamma=NaN");return f;}
+            var legacyPath=Path.Combine(tmp,"old");
+            Directory.CreateDirectory(legacyPath);
+            File.WriteAllText(Path.Combine(legacyPath,"launcher.json"),"""{"Game":"path","Runtime":"path","Source":"path","Mode":3,"Size":1,"FG":2,"Share":true,"Neural":true}""");
+            var legacy=Preferences.Load(gpu,legacyPath);
+            Check(legacy.Materials==0 && legacy.NrScale==0 && legacy.Neural && legacy.Mode==3,"upgrade old settings to targeted and auto");
+            var card=new Gpu("NVIDIA RTX",12288);
+            var fixedInfo=Engine.StartInfo(legacy,card,false,tmp);
+            var priorControl=Environment.GetEnvironmentVariable("TEA_QUEUE_CONTROL");
+            try {
+                var queuePrefs=legacy with {Schedule=0};
+                Environment.SetEnvironmentVariable("TEA_QUEUE_CONTROL","1");
+                var queueBase=Engine.StartInfo(queuePrefs,card,false,tmp).Environment;
+                Environment.SetEnvironmentVariable("TEA_QUEUE_CONTROL",null);
+                var tweaked=Engine.StartInfo(queuePrefs,card,false,tmp).Environment;
+                Check(tweaked["TEA_DRIVE_CASE"]=="rtx_overlap" && tweaked["LARP_SUBRENDER_WORKERS"]=="5"
+                    && tweaked.Count==queueBase.Count+2 && queueBase.All(kv=>tweaked[kv.Key]==kv.Value),
+                    "only worker count and overlap experiment differ");
+                Check(!Engine.StartInfo(queuePrefs,card,true,tmp).Environment.ContainsKey("TEA_DRIVE_CASE") &&
+                    !Engine.StartInfo(queuePrefs,new Gpu("NVIDIA GeForce GTX 1080",8192),false,tmp).Environment.ContainsKey("TEA_DRIVE_CASE") &&
+                    Enumerable.Range(1,3).All(s=>!Engine.StartInfo(queuePrefs with {Schedule=s},card,false,tmp).Environment.ContainsKey("TEA_DRIVE_CASE")),
+                    "skip preparation, GTX and non-Stable");
+                Check(!Engine.StartInfo(queuePrefs.SetOption("asyncCompute","Off"),card,false,tmp).Environment.ContainsKey("TEA_DRIVE_CASE") &&
+                    Engine.StartInfo(queuePrefs.SetOption("subrenderWorkers","7"),card,false,tmp).Environment["LARP_SUBRENDER_WORKERS"]=="7",
+                    "respect explicit scheduling");
+            } finally { Environment.SetEnvironmentVariable("TEA_QUEUE_CONTROL",priorControl); }
+            Check(fixedInfo.Environment["LARP_NVIDIA_MATERIAL_FLICKER"]=="1" && !fixedInfo.Environment.ContainsKey("LARP_PROMOTE_BINDINGS"),"targeted material binding guard");
+            Check(Profile.Values(legacy,card)["neural_rendering_scale"]=="75%" && legacy.ModelSize(card)=="1920 × 1080" && fixedInfo.Environment["LARP_RESOLUTION"]=="2560x1440","quality neural scale keeps display at 1440p");
+            Check(!fixedInfo.Environment.ContainsKey("LARP_KEEP_GRAPHICS_PIPELINES"),"avoid extra PSO retention during neural rendering");
+            Check((legacy with {Mode=0}).ModelPercent(card)==50 && (legacy with {Mode=1}).ModelPercent(card)==50,"balanced and performance model cost");
+            Check((legacy with {NrScale=3,Mode=1}).ModelPercent(card)==100 && (legacy with {Mode=2}).ModelPercent(card)==100,"manual model and baseline");
+            var prep=Engine.StartInfo(legacy,card,true,tmp);
+            Check(prep.Environment.ContainsKey("LARP_NVIDIA_MATERIAL_FLICKER") && !prep.Environment.ContainsKey("BLACK_TEA_NR_SCALE"),"shader prep matches the material fix, not the presentation model");
+            var off=Engine.StartInfo(legacy with {Neural=false},card,false,tmp);
+            Check(off.Environment.ContainsKey("LARP_NVIDIA_MATERIAL_FLICKER") && !off.Environment.ContainsKey("BLACK_TEA_NR"),"guard without neural rendering");
+            var full=Engine.StartInfo(legacy with {Materials=1},card,false,tmp);
+            Check(full.Environment["LARP_PROMOTE_BINDINGS"]=="0" && !full.Environment.ContainsKey("LARP_NVIDIA_MATERIAL_FLICKER"),"full compatibility mode");
+            var original=Engine.StartInfo(legacy with {Materials=2},card,false,tmp);
+            Check(!original.Environment.ContainsKey("LARP_PROMOTE_BINDINGS") && !original.Environment.ContainsKey("LARP_NVIDIA_MATERIAL_FLICKER"),"disable material fix");
+            Check(fixedInfo.Environment["LARP_LIGHTING_SPLIT"]=="0" && fixedInfo.Environment["LARP_P11_SPLIT"]=="0" &&
+                fixedInfo.Environment["LARP_ASYNC_COMPUTE"]=="1" && fixedInfo.Environment["LARP_D3D12_DRED"]=="hw","stable rendering and hardware DRED");
+            var fast=legacy with {Schedule=1,Dred=false,Overlay=true,Cap=1,Boost=true,Detail=2,Sharpen=3};
+            var speed=Engine.StartInfo(fast,card,false,tmp).Environment;
+            var badge=fast.SetOption("hudMode","FPS only").SetOption("hudCorner","Bottom right");
+            var badgeEnv=Engine.StartInfo(badge,card,false,tmp).Environment;
+            Check(badgeEnv["LARP_PERF_OVERLAY"]=="fps" && badgeEnv["BLACK_TEA_HUD_CORNER"]=="Bottom right","F9 startup mode and position");
+            Check(Engine.StartInfo(badge.SetOption("hudMode","Timing"),card,false,tmp).Environment["LARP_PERF_OVERLAY"]=="mini","F9 timing mode");
+            var prepEnv=Engine.StartInfo(badge,card,true,tmp).Environment;
+            Check(!prepEnv.ContainsKey("LARP_PERF_OVERLAY") && !prepEnv.ContainsKey("BLACK_TEA_HUD_CORNER"),"HUD disabled for offline preparation");
+            var fastSettings=Profile.Values(fast,card);
+            Check(!speed.ContainsKey("LARP_LIGHTING_SPLIT") && !speed.ContainsKey("LARP_D3D12_DRED") &&
+                fastSettings["frame_rate"]=="40" && fastSettings["reflex"]=="boost" && fastSettings["texture_detail"]=="1 level down" &&
+                fastSettings["upscaler_sharpening"]=="0.2" && speed["LARP_PERF_OVERLAY"]=="1","fast profile and display controls");
+            var safe=Engine.StartInfo(legacy.SafeSettings(),card,false,tmp).Environment;
+            Check(safe["LARP_ONE_QUEUE"]=="1" && safe["LARP_ASYNC_COMPUTE"]=="0" && Profile.Values(legacy.Recovery(),card)["neural_rendering"]=="off" &&
+                Profile.Values(legacy.Recovery(),card)["frame_generation"]=="off" && safe["LARP_SEND_AS_PREPARED"]=="0" && !safe.ContainsKey("LARP_MFG_UNLOCKER"),"safe launch fallback");
+            Check(safe["BLACK_TEA_CHECK_DISPATCH"]=="1" && !speed.ContainsKey("BLACK_TEA_CHECK_DISPATCH") &&
+                !Engine.StartInfo(legacy with {Schedule=2},card,true,tmp).Environment.ContainsKey("BLACK_TEA_CHECK_DISPATCH"),
+                "indirect dispatch check only during Recovery play");
+            string sampleLog=Path.Combine(tmp,"hang.log");
+            File.WriteAllLines(sampleLog,["GPU failure (0x887A0005). DXGI_ERROR_DEVICE_HUNG (0x887A0006).","[launcher] Play • vodka.exe","WARN Streamline: unexpected state"]);
+            Check(!SessionReview.Read(sampleLog).DeviceLost,"prior session failure ignored");
+            File.AppendAllLines(sampleLog,["card wait ended ms=4855","host GPU device removed after 16 submissions; no GPU diagnostics requested", "0x887A0006"]);
+            Check(SessionReview.Read(sampleLog) is {Hung:true,DeviceLost:true,DredMissing:true,RelayWait:not null},"hang recognition and missing DRED");
+            File.AppendAllLines(sampleLog,["[launcher] Play stopped on an error"]);
+            Check(SessionReview.Read(sampleLog).Hung,"failure message retains session history");
+            File.AppendAllLines(sampleLog,["a list stopped at command 0 of 99 (op 5 ExecuteIndirect)"]);
+            Check(!SessionReview.Read(sampleLog).IndirectStopped,"ignore unstarted indirect lists");
+            File.AppendAllLines(sampleLog,["a list stopped at command 416 of 495 (op 5 ExecuteIndirect)"]);
+            Check(SessionReview.Read(sampleLog).Detail().Contains("ExecuteIndirect"),"report a partially completed indirect list");
+            int crashInput=Array.IndexOf(args,"--crash-log");
+            if(crashInput>=0) Check(SessionReview.Read(args[crashInput+1]) is {Hung:true,DeviceLost:true,DredMissing:true},"actual device-hung log");
+            var baseline=Engine.StartInfo(p with { Mode=2 },gpu,false,tmp);
+            var tuned=Engine.StartInfo(p with { Mode=0 },gpu,false,tmp);
+            Check(baseline.Environment["BLACK_TEA_VRAM"]=="base" && tuned.Environment["BLACK_TEA_VRAM"]=="balanced" &&
+                baseline.ArgumentList.SequenceEqual(tuned.ArgumentList) &&
+                Profile.Values(p with { Mode=2 },gpu)["upscaler_mode"]==Profile.Values(p with {Mode=0},gpu)["upscaler_mode"],"comparable presets");
+            Check(tuned.Environment["LARP_DATA_DIR"]==Path.Combine(tmp,"data") &&
+                tuned.Environment["LARP_CACHE_DIR"]==Path.Combine(tmp,"cache"),"isolated data and cache");
+            Check(!Engine.StartInfo(p,gpu,true,tmp).ArgumentList.Contains("--execute"),"offline shaders");
+            Check(Engine.StartInfo(p with {FullPrep=true},gpu,true,tmp).ArgumentList.Contains("full"),"full offline pipeline preparation");
+            var external=Path.Combine(tmp,"external");
+            Directory.CreateDirectory(Path.Combine(external,"shaders"));
+            var custom=p with { Cache=external,Share=true,Mode=3,Neural=true,Ray=true,Mfg=true,FG=4 };
+            var verified=new RuntimeFiles(Path.Combine(external,"dlss"),Path.Combine(external,"streamline"),Path.Combine(external,Engine.MfgFile));
+            var cfg=Engine.StartInfo(custom,gpu,false,tmp,verified).Environment;
+            Check(cfg["BLACK_TEA_CACHE_SOURCE"]==external && cfg["LARP_CACHE_DIR"]!=external,"read-only cache source");
+            Check(!Engine.StartInfo(custom with {Share=false},gpu,false,tmp).Environment.ContainsKey("BLACK_TEA_CACHE_SOURCE"),"local only");
+            Check(Profile.Values(custom,gpu)["neural_rendering"]=="on" && Profile.Values(custom,gpu)["ray_reconstruction"]=="on" && Profile.Values(custom,gpu)["upscaler_mode"]=="ultra quality","neural and quality graphics");
+            Check(cfg["LARP_MFG_UNLOCKER"]==verified.Mfg && Profile.Values(custom,gpu)["frame_generation"]=="4x","use explicitly selected MFG");
+            Check(!Engine.StartInfo(custom,gpu,true,tmp,verified).Environment.ContainsKey("LARP_MFG_UNLOCKER"),"no MFG in shader preparation");
+            Check(!Engine.StartInfo(custom with {FG=1},gpu,false,tmp,verified).Environment.ContainsKey("LARP_MFG_UNLOCKER"),"no MFG when generation disabled");
+            Check(Engine.StartInfo(custom with {FG=1},gpu,false,tmp,verified).Environment["LARP_STREAMLINE_DIR"]==verified.Streamline,"Reflex paths without generated frames");
+            Check((p with {Mode=1,Size=1}).Scale=="0.5","performance rendering scale");
+            var demo=new Preferences("unused","","",3,1,2){Mfg=true};
+            Check(Profile.Catalog.Length==117 && Profile.Catalog.Select(o=>o.Key).Distinct().Count()==117 && Profile.Keys.Count>50,"core catalog and key bindings");
+            var env=Engine.StartInfo(demo,card,false,tmp).Environment;
+            Check(new[]{"LARP_UPSCALER","LARP_UPSCALER_SCALE","BLACK_TEA_NR","BLACK_TEA_NR_SCALE","LARP_RR","LARP_FRAME_GENERATOR","LARP_FRAME_GENERATION","LARP_FRAME_RATE","LARP_SHARPENING","LARP_SHARPENER","LARP_REFLEX","LARP_TEXTURE_DETAIL"}.All(k=>!env.ContainsKey(k)),"all F10 fields unlocked");
+            Check(env["LARP_ALIAS_SHARE"]=="1" && !Engine.StartInfo(demo with {Mode=2},card,false,tmp).Environment.ContainsKey("LARP_ALIAS_SHARE"),"12 GB alias policy leaves baseline intact");
+            var path=Profile.SettingPath(demo,tmp);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path,"; keep me\r\n[picture]\r\nneural_rendering = on ; keep this comment\r\nvignette = off\r\n");
+            var saved=Profile.Write(demo,card,tmp);
+            Check(Profile.Read(path)["neural_rendering"]=="off" && File.ReadAllText(path).Contains("off ; keep this comment") && File.Exists(path+".black-tea.bak"),"launcher seeds INI and retains comments");
+            Profile.Merge(path,new(){["neural_rendering"]="on",["neural_rendering_scale"]="50%",["upscaler_mode"]="balanced",["frame_rate"]="40",["texture_detail"]="1 level down",["frame_generation"]="off",["crowd_density"]="85%"});
+            var changed=Profile.Sync(saved,tmp);
+            Check(changed.Neural && changed.NrScale==1 && changed.Cap==1 && changed.Detail==2 && changed.FG==1 && changed.Overrides["upscaler_mode"]=="balanced","F10 edits imported into launcher");
+            var again=Profile.Write(changed,card,tmp);
+            Check(again.LastProfile["vignette"]=="off" && again.LastProfile["crowd_density"]=="85%" && again.LastProfile["neural_rendering"]=="on","F10 edits survive relaunch");
+            var edited=Profile.Sync(again with {Neural=false},tmp);
+            Check(!edited.Neural,"pending launcher changes win over unchanged INI");
+            var selected=demo.SetOption("console","Series S").SetOption("ultimateEdition","On").SetOption("viceCityPack","On").SetOption("skipIntro","On")
+                .SetOption("streamBudget","4096").SetOption("gameLanguage","en-US").SetOption("output","1920x1200").SetOption("prepareMode","fast");
+            var si=Engine.StartInfo(selected,card,false,tmp);
+            Check(si.ArgumentList.Contains("series-s") && si.ArgumentList.Contains("-skipToIIS") && si.ArgumentList.Contains("4096") && si.Environment["LARP_RESOLUTION"]=="1920x1200","explicit profile, budgets and screen size");
+            Check(si.Environment["LARP_OWNED"]=="9PN4LLBR8RCH,9PLVSSH8849X" && si.Environment["LARP_GAME_LANGUAGE"]=="en-US" && !env.ContainsKey("LARP_OWNED"),"optional content and language");
+            Check(Engine.StartInfo(selected,card,true,tmp).ArgumentList.Contains("fast") && selected.SetOption("console","Series X").Model(card)=="series-x","fast prep and profile selection");
+            var keyboard=Profile.Write(demo with {Bindings=new(){["MoveUp"]="Up",["SprintMode"]="holda"}},card,tmp);
+            Check(Profile.Read(keyboard.KeysAt(tmp))["MoveUp"]=="Up" && Profile.Read(keyboard.KeysAt(tmp))["Prompts"]=="auto","keyboard edits preserve unmapped options");
+            var desktop=new Machine(new Gpu("NVIDIA GeForce RTX 5080",16384),32768,16,3840,2160);
+            Check(Gpu.Parse("TEA_GPU\t10de\t8192\tdxgi\tNVIDIA GeForce RTX 4060\r\n") is {IsRtx:true,MiB:8192} &&
+                Gpu.Parse("TEA_GPU\t10de\t-1\tdxgi\tBad")==null,"GPU protocol");
+            int[] memory=[4096,6144,8192,12288,16384];
+            for(int tier=0;tier<memory.Length;tier++)
+            {
+                var pc=desktop with {Gpu=desktop.Gpu with {MiB=memory[tier]}};
+                var plan=PcPresets.Apply(demo,pc,tier,true);
+                var actual=Profile.Values(plan,pc.Gpu);
+                Check(PcPresets.Recommend(pc).Tier==tier && plan.Resolution==PcPresets.Outputs[tier] &&
+                    plan.Model(pc.Gpu)==(tier>=3?"series-x":"series-s") && plan.ActualUpscaler=="dlss" &&
+                    !plan.Neural && !plan.Ray && !plan.Mfg && plan.FG==1 &&
+                    Profile.Catalog.Where(o=>actual.ContainsKey(o.Key)).All(o=>o.Values.Contains(actual[o.Key])),
+                    "preset "+PcPresets.Plans[tier].Name);
+            }
+            Check(PcPresets.Recommend(desktop with {Gpu=new("NVIDIA GeForce RTX 3050",8192)}).Tier==1 &&
+                PcPresets.Recommend(desktop with {Gpu=new("NVIDIA GeForce RTX 3060",12288)}).Tier==2 &&
+                PcPresets.Recommend(desktop with {Gpu=new("NVIDIA GeForce RTX 5090 Laptop GPU",24576)}).Tier==3 &&
+                PcPresets.Recommend(desktop with {RamMiB=8192}).Tier==0 &&
+                PcPresets.Recommend(desktop with {Threads=4}).Tier==1,"GPU class, CPU and RAM limits");
+            var gtx=desktop with {Gpu=new("NVIDIA GeForce GTX 1660 SUPER",6144)};
+            var lowGtx=gtx with {Gpu=new("NVIDIA GeForce GTX 1650",4096)};
+            var compatible=PcPresets.Apply(demo with {Neural=true,Ray=true},gtx,1,true,true);
+            Check(gtx.Gpu.IsGtx && !gtx.Gpu.IsRtx && PcPresets.Recommend(gtx).Tier==1 &&
+                PcPresets.Recommend(lowGtx).Tier==0 && compatible.ActualUpscaler=="off" &&
+                !Engine.RequiresDlss(compatible,false) && compatible.FG==1,"GTX route skips RTX-only effects");
+            var flagship=desktop with {Gpu=new("NVIDIA GeForce RTX 5090",32768)};
+            var native=PcPresets.Apply(demo,flagship,4,true,true);
+            Check(PcPresets.Recommend(flagship).Tier==4 && native.Resolution=="3840x2160" && native.Sharpen==1 &&
+                Profile.Values(native,flagship.Gpu)["upscaler_mode"]=="native" && native.Detail==1 &&
+                native.UpscaleLabel=="DLAA Native","opt-in Ultra 4K native DLAA");
+            Check(PcPresets.Apply(demo,flagship,4,true).UpscaleLabel=="DLSS Ultra Quality" &&
+                PcPresets.Apply(demo,flagship,4,false,true).ActualUpscaler=="off","native mode requires both DLSS and opt-in");
+            Check(Engine.StartInfo(compatible,gtx.Gpu,false,tmp).Environment["LARP_CARD_HEAP_MB"]=="32" &&
+                Engine.StartInfo(compatible,card,false,tmp).Environment["LARP_CARD_HEAP_MB"]=="64" &&
+                !Engine.StartInfo(native,flagship.Gpu,false,tmp).Environment.ContainsKey("LARP_CARD_HEAP_MB") &&
+                !Engine.StartInfo(compatible with {Mode=2},gtx.Gpu,false,tmp).Environment.ContainsKey("LARP_CARD_HEAP_MB") &&
+                !Engine.StartInfo(compatible with {Schedule=2},gtx.Gpu,false,tmp).Environment.ContainsKey("LARP_CARD_HEAP_MB"),"card heaps scale without touching Baseline or Recovery");
+            var pressure=new Report(10,45,20,0,0,"",null,false);
+            Check(PcPresets.Recommend(desktop,pressure).Tier==3 && PcPresets.Recommend(desktop,pressure with {Samples=5}).Tier==4 &&
+                PcPresets.Recommend(desktop,pressure with {AtBudget=null,Median=25}).Tier==3,"session headroom");
+            var minimum=PcPresets.Apply(selected,desktop,0,false);
+            var explicitX=PcPresets.Apply(demo.SetOption("console","Series X"),desktop,0,false);
+            Check(PcPresets.Apply(selected,desktop,4,true).Resolution=="2560x1440" && minimum.On("ultimateEdition") && explicitX.Model(card)=="series-x" &&
+                PcPresets.Apply(selected,desktop with {Width=1920,Height=1080},4,true).Model(card)=="series-s" &&
+                PcPresets.Apply(demo,desktop with {Width=1366,Height=768},4,true).Resolution=="1280x720","preserve console and edition, clamp display");
+            Check(!Engine.RequiresDlss(minimum,false) && minimum.ActualUpscaler=="off" &&
+                Engine.RequiresDlss(minimum with {Neural=true},false) && !Engine.RequiresDlss(demo,true),"optional DLSS runtime");
+            var lowRam=new Dictionary<string,string?>{["LARP_KEEP_GRAPHICS_PIPELINES"]="1"};
+            PcPresets.LimitMemory(lowRam,minimum,8192,4);
+            Check(lowRam["LARP_ARENA_KEEP"]=="128" && lowRam["LARP_PIPELINE_WORKERS"]=="2" &&
+                !lowRam.ContainsKey("LARP_KEEP_GRAPHICS_PIPELINES"),"low-memory working set");
+            lowRam.Clear();
+            PcPresets.LimitMemory(lowRam,minimum with {Mode=2},8192,4);
+            Check(lowRam.Count==0,"baseline bypass");
+            Check(CompileBatch.Parse("PROGRESS 10/20")?.Ratio==0.5 && CompileBatch.Parse("PROGRESS 7/0")==null && CompileBatch.Parse("PROGRESS 9/5")==null,"bounded preparation meter");
+            foreach(var field in Profile.Catalog.Where(o=>o.Key!="resolution"))
+                foreach(string value in field.Values)
+                    if(Profile.Values(Profile.WithValue(demo,field.Key,value),card)[field.Key]!=value)
+                        throw new Exception("round trip: "+field.Key+" "+value);
+            Check(true,"every catalog value maps to a valid title setting");
+            foreach(bool windowed in new[]{true,false})
+            {
+                var psi=new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!,windowed?"--child --window":"--child")
+                    {UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true,RedirectStandardOutput=true};
+                using var session=new GameSession(psi,!windowed,Path.Combine(tmp,$"test-{windowed}.log"),"test");
+                var running=session.Run();
+                if(windowed)
+                {
+                    bool closed=session.RequestClose().GetAwaiter().GetResult();
+                    if(!closed)session.ForceStop();
+                    var code=running.GetAwaiter().GetResult();Console.WriteLine($"close={closed} exit={code}");Check(closed && code==0 && !session.Forced,"clean stop via WM_CLOSE");
+                }
+                else
+                {
+                    session.ForceStop();
+                    running.GetAwaiter().GetResult();
+                    Check(session.Forced && session.Finished,"cancel owned preparation process");
+                }
+            }
+            {
+                var psi=new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!,"--child")
+                    {UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true,RedirectStandardOutput=true};
+                var lifecycle=Path.Combine(tmp,"timeout.log");
+                using(var session=new GameSession(psi,false,lifecycle,"test")) {
+                    var job=session.Run();
+                    var timeout=session.RequestClose(250);
+                    Check(!timeout.IsCompleted && !timeout.GetAwaiter().GetResult() && !session.Forced &&
+                        session.StopRequested && !session.Finished,"a missing window times out without automatic termination");
+                    session.ForceStop();
+                    job.GetAwaiter().GetResult();
+                    Check(session.Finished && session.Forced,"owned stop still works after timeout");
+                }
+                var log=File.ReadAllText(lifecycle);
+                Check(log.Contains("Clean close timed out") && log.Contains("Core exited with code"),"preserve stop diagnostics");
+            }
+            string[] example = [
+                "NVIDIA material flicker workaround: first pipeline using unpromoted bindings",
+                "DLSS neural rendering: GPU timing serial=123 gpu_eval_us=2600.0 gpu_pass_us=3000.0",
+                "hitch: frame interval exceeded threshold dt_ms=66.2 thin_wait_ms=12.4 pso_wait_ms=8.5",
+                "cache reuse checkpoint=startup shared_shader_candidates=20 shared_pso_loaded=24 shader_hits=80 shader_misses=30",
+                "60.0 fps, 16.7 ms/frame (1.0 ms preparing), 500 draws/frame",
+                "20.0 fps, 50.0 ms/frame (4.1 ms preparing), 4000 draws/frame",
+                "30.0 fps, 33.3 ms/frame (4.1 ms preparing), 5400 draws/frame",
+                "40.0 fps, 25.0 ms/frame (4.1 ms preparing), 8010 draws/frame",
+                "card memory summary card_mb=8100 budget_samples=900 over_target_samples=600 at_budget_samples=450"
+            ];
+            Check(Report.Parse(example) is {Median:30, Samples:3, AtBudget:50, NeuralMs:3, GuardActive:true,TranslationHitches:1,PrepMs:4.1,PeakMiB:8100,PipelineHitches:1, Hitches:1},"report skips low-draw intervals");
+            const string interval="times between presents over 182 frames: shortest 17.0 ms, median 25.1, 95th percentile 30.6, 99th 36.2, longest 40.1";
+            Check(Report.Parse(new[]{interval,"60 fps, 16.7 ms/frame () 5 draws/frame"}.Concat(example))?.BusyP95==null &&
+                Report.Parse(new[]{interval,"40 fps, 25.0 ms/frame () 5500 draws/frame"}.Concat(example)) is {BusyP95:30.6,BusyP99:36.2},
+                "pacing percentiles paired with busy intervals only");
+            Check(Report.Parse(example.Concat([
+                "card memory summary copy_live_mib=28 copy_kept_mib=80 card_mb=8000 window_peak_mib=8700 min_headroom_mb=210",
+                "card memory summary copy_live_mib=44 copy_kept_mib=84 card_mb=8150 window_peak_mib=8300 min_headroom_mb=-1",
+                "hitch: frame interval exceeded threshold thin_wait_ms=16.2 thin_inline_ms=7.1 thin_sleep_ms=8.7"
+            ])) is {PeakMiB:8700,HasWindowPeaks:true,MinRoomMiB:-1,CopyPeakMiB:84,CopyGapMiB:52,WorkerWaitHitches:1,InlineHitches:0},
+                "window peaks, paired copy costs, signed headroom and list timing breakdown");
+            Check(Report.Parse(example.Take(5))==null,"insufficient samples");
+            Check(Report.Parse(example.Concat(["card memory summary copy_live_mib=40 copy_kept_mib=64", "host GPU failure"])) is
+                {DeviceLost:true,CopyPeakMiB:64},"flag interrupted reports and separate retained copy memory");
+            File.WriteAllLines(Path.Combine(tmp,"demo-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card) }.Concat(example));
+            Check(Report.Summary(tmp,demo,card).Contains("shared PSOs loaded 24") && !Report.Summary(tmp,demo with { Size=2 },card).Contains("FPS"),
+                "matched resolution only");
+            Check(PcPresets.Recent(tmp,card)?.AtBudget==50 && PcPresets.Recent(tmp,desktop.Gpu)==null,"session adapter isolation");
+            File.WriteAllLines(Path.Combine(tmp,"rc1-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace("0.7.0-rc.5 |","0.7.0-rc.1 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"old-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace("0.7.0-rc.5 |","0.5 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"previous-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace("0.7.0-rc.5 |","0.5.1 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"stable60-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace("0.7.0-rc.5 |","0.6.0 |") }.Concat(example));
+            foreach(int focus in new[]{0,2})
+                File.WriteAllLines(Path.Combine(tmp,$"priority{focus}-play-0.log"),new[]{ Engine.Header(demo with {Mode=0,RenderFocus=focus},card) }.Concat(example));
+            var comparison=Report.Summary(tmp,demo,card);
+            Check(comparison.Contains("rc.5   /   Graphics") && comparison.Contains("rc.5   /   FPS") &&
+                comparison.Contains("rc.5   /   Balanced"),"show all priorities without merging their frame rates");
+            var heavySample=System.Text.RegularExpressions.Regex.Replace(interval,@"over \d+ frames:", "over 100 frames:");
+            var pairTest=Report.Parse(new[]{"frame preparation: frames=90 over_40ms=89",heavySample,"22 fps, 45.4 ms/frame () 5100 draws/frame",
+                "frame preparation: frames=100 over_40ms=3",heavySample,"32 fps, 31.2 ms/frame () 5500 draws/frame"}.Concat(example));
+            Check(pairTest is {HeavyWindows:1, HeavySlow:3, HeavyFps:32},"pair high draw counts with matching interval lengths only");
+            Check(comparison.Contains("0.7.0-rc.1   /") && comparison.Contains("0.7.0-rc.5   /") && comparison.Contains("0.5.0   /") && comparison.Contains("0.5.1   /") && comparison.Contains("List stalls 1"),"A/B report matches old settings and separates releases");
+            var directTest=Report.Parse(new[]{
+                "frame preparation: frames=123 over_40ms=35 heavy_frames=60 heavy_us=3000000 heavy_40=30 heavy_65=2",
+                "frame preparation: frames=90 over_40ms=15 heavy_frames=40 heavy_us=1000000 heavy_40=10 heavy_65=1",
+                "frame preparation: frames=50 over_40ms=15 heavy_frames=150 heavy_us=1234567 heavy_40=12 heavy_65=0"
+            }.Concat(example));
+            Check(directTest is {ExactFrames:100,HeavyFps:25,HeavySlow:40,SevereFrames:3,HeavyWindows:2},
+                "weight exact high-draw frames by elapsed time and reject invalid counts");
+            File.WriteAllLines(Path.Combine(tmp,"rc3-play-0.log"),new[]{ Engine.Header(demo with {Mode=0,RenderFocus=2},card).Replace("0.7.0-rc.5 |","0.7.0-rc.3 |") }.Concat(example));
+            Check(Report.Summary(tmp,demo,card).Contains("rc.3   /   Graphics"),"preserve RC3 render priority history");
+            var rc4=Engine.Header(demo with {Mode=0,RenderFocus=0},card).Replace("0.7.0-rc.5 |","0.7.0-rc.4 |");
+            File.WriteAllLines(Path.Combine(tmp,"rc4-play-0.log"),new[]{rc4}.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"rc4z-play-0.log"),new[]{rc4,"settings       menu: neural_rendering on -> off"}.Concat(example));
+            var cleanAndEdited=Report.Summary(tmp,demo,card);
+            Check(cleanAndEdited.Split("rc.4   /   FPS").Length==3 && cleanAndEdited.Contains("MIXED SETTINGS"),
+                "edited RC4 sessions do not displace unchanged sessions");
+            using(var locked=new FileStream(Path.Combine(tmp,"zzz-play-0.log"),FileMode.Create,FileAccess.Write,FileShare.None))
+                Check(Report.Summary(tmp,demo,card)==cleanAndEdited,"a locked session does not block the rest of the report");
+            var log5=Path.Combine(tmp,"rc5-play-0.log");
+            File.WriteAllLines(log5,new[]{Engine.Header(demo with {Mode=0,RenderFocus=2},card),"host GPU failure"}.Concat(example));
+            Check(Report.Summary(tmp,demo,card).Contains("INTERRUPTED") && SessionReview.Read(log5).Policy=="Graphics",
+                "separate interrupted runs and retain RC5 priority");
+            var baselineEnv=Engine.StartInfo(demo,card,false,tmp).Environment;
+            foreach(int focus in new[]{0,1,2}) {
+                var focused=demo with {RenderFocus=focus};
+                var e=Engine.StartInfo(focused,card,false,tmp).Environment;
+                Check(e["BLACK_TEA_FOCUS"]==focused.FocusName && e.Count==baselineEnv.Count &&
+                    e.All(pair=>pair.Key=="BLACK_TEA_FOCUS" || baselineEnv[pair.Key]==pair.Value) &&
+                    Profile.Values(demo,card).OrderBy(x=>x.Key).SequenceEqual(Profile.Values(focused,card).OrderBy(x=>x.Key)) &&
+                    !Engine.StartInfo(focused,card,true,tmp).Environment.ContainsKey("BLACK_TEA_FOCUS"),
+                    "only render priority changes "+focus);
+            }
+            Check(SessionReview.ReadFault("larp: unhandled exception 0xc0000005 at larp-image-1234.dll+0xdbdb32 (read 0xe80: nothing mapped there)")?.Contains("read 0xe80")==true &&
+                SessionReview.ReadFault("larp: first-chance exception 0xc0000005 at larp-image-1234.dll+0xdbdb32 (read 0xe80: nothing mapped there)")==null,"identify guest fault without reporting handled exceptions");
+            var adaptive=demo with {Mode=0,Schedule=3};
+            var ae=Engine.StartInfo(adaptive,card,false,tmp).Environment;
+            var se=Engine.StartInfo(adaptive with {Schedule=0},card,false,tmp).Environment;
+            Check(ae["BLACK_TEA_ADAPTIVE"]=="1" && ae["LARP_P11_SPLIT"]=="1" && ae["LARP_LIGHTING_SPLIT"]=="1" &&
+                !se.ContainsKey("BLACK_TEA_ADAPTIVE") && !Engine.StartInfo(adaptive,card,true,tmp).Environment.ContainsKey("BLACK_TEA_ADAPTIVE") &&
+                se.All(pair=>pair.Key is "LARP_LIGHTING_SPLIT" or "LARP_P11_SPLIT" || (pair.Key is "LARP_SUBRENDER_WORKERS" or "TEA_DRIVE_CASE" ? !ae.ContainsKey(pair.Key) : ae[pair.Key]==pair.Value)),
+                "adaptive changes CPU scheduling only during play");
+            var logPath=Path.Combine(tmp,"adaptive-play-0.log");
+            const string trial="BLACK-TEA adaptive winner=Hybrid serial_ms=26.42 parallel_ms=26.11 hybrid_ms=23.01 p95_ms=25.80 draws=7400";
+            File.WriteAllLines(logPath,new[]{Engine.Header(adaptive,card),trial}.Concat(example));
+            var paced=new[]{interval+" total interval 5000000 us","30 fps, 33.3 ms/frame () 4000 draws/frame"};
+            var sample=new[]{"settings       menu: neural_rendering on -> default (off)","hitch: frame interval exceeded draws=7012",
+                "hitch: frame interval exceeded draws=34"}.Concat(paced).Concat(paced).Concat(paced);
+            Check(Report.Parse(sample) is {SettingsChanged:true,HitchesPerMinute:4},"busy hitch rate excludes low draws and flags F10 changes");
+            var detailed=trial+" serial_p95_ms=30.00 parallel_p95_ms=32.00 hybrid_p95_ms=25.80";
+            Check(Report.CompareTrial(detailed) is {} delta && delta.Contains("+14") && delta.Contains("-14") &&
+                Report.CompareTrial(trial)==null && Report.CompareTrial(detailed.Replace("23.01","0.00"))==null &&
+                SessionReview.Read(logPath).Policy=="Adaptive","trial comparison, legacy logs and invalid times");
+            File.WriteAllLines(Path.Combine(tmp,"adaptive62-play-0.log"),new[]{ Engine.Header(adaptive,card).Replace("0.7.0-rc.5 |","0.6.2 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"oldadaptive-play-0.log"),new[]{ Engine.Header(adaptive,card).Replace("0.7.0-rc.5 |","0.6.1 |") }.Concat(example));
+            var edits=new[]{detailed,"BLACK-TEA adaptive restarting after graphics edit",
+                "hitch: frame interval exceeded threshold graphics_edit=true dt_ms=72.1",
+                "hitch: frame interval exceeded threshold graphics_edit=false dt_ms=98.7",
+                "BLACK-TEA graphics transition frames=45 peak_mib=9100 over_mib=12 min_cached_mib=130",
+                "BLACK-TEA graphics transition frames=63 peak_mib=9200 over_mib=0 min_cached_mib=100"};
+            Check(Report.Parse(example.Concat(edits)) is {EditPeakMiB:9200,EditExcessMiB:12,EditHitches:1,WorstEditMs:72.1,TrialComparison:null} &&
+                Report.Parse(example)!.EditSummary==null,"graphics edits use their own memory and hitch samples and invalidate stale trials");
+            var ab=Report.Summary(tmp,adaptive,card);
+            Check(ab.Contains("0.6.2 Adaptive") && ab.Contains("0.6.1 Adaptive") && ab.Contains("0.6.0 Stable") && ab.Contains("0.7.0-rc.5 Adaptive") && ab.Contains("0.7.0-rc.5 Stable") && ab.Contains("0.5.1   /") && ab.Contains("26.42 / 26.11 / 23.01") &&
+                SessionReview.Read(logPath).Detail().Contains("selected Hybrid") && Report.AdaptiveResult("BLACK-TEA adaptive winner=Serial fallback=unstable_load")!.Contains("unstable") &&
+                Report.AdaptiveResult("BLACK-TEA adaptive winner=unknown")==null,"adaptive diagnostics and matching Stable sessions");
+            if(args.Contains("--local-test"))
+            {
+                var real=Saves.Inspect(p.Source);
+                var outDir=Path.Combine(tmp,"verification","saves");
+                Check(Saves.Import(real,outDir,null) && Saves.Inspect(outDir).Same(real) && Saves.Inspect(p.Source).Same(real),
+                    $"local copy, {real.Slots} slots, {real.Hashes.Count} SHA-256 matches");
+                Check(File.Exists(p.Exe),"game auto-detection");
+                if(Array.IndexOf(args,"--verify-layout") is int j && j>=0)
+                {
+                    var psi = new System.Diagnostics.ProcessStartInfo(args[j+1]) {UseShellExecute=false};
+                    psi.ArgumentList.Add(Path.Combine(outDir,Saves.Account,Saves.Service));
+                    using var proc = System.Diagnostics.Process.Start(psi)!;
+                    proc.WaitForExit();
+                    Check(proc.ExitCode==0,"native XGameSave parser");
+                }
+                if(args.Contains("--verify-engine"))
+                {
+                    var verifiedFiles=Engine.Prepare(p with {FG=2,Neural=true,Mfg=true,Ray=true},gpu);
+                    var simulatedGtx=PcPresets.Apply(p,gtx,1,false);
+                    var gtxFiles=Engine.Prepare(simulatedGtx,gtx.Gpu);
+                    Check(gtxFiles.Dlss=="" && gtxFiles.Mfg==null &&
+                        !Engine.StartInfo(simulatedGtx,gtx.Gpu,false,tmp,gtxFiles).Environment.ContainsKey("LARP_DLSS_PATH"),
+                        "GTX runtime does not expose RTX models even when installed");
+                    var device=Gpu.Probe(true);
+                    Check(device.DeviceState=="dxr11" && device.Id==gpu.Id,"native adapter, D3D12 and DXR 1.1");
+                    Check(verifiedFiles.Dlss==Path.Combine(p.Runtime,"dlss") && verifiedFiles.Streamline==Path.Combine(p.Runtime,"streamline") &&
+                        verifiedFiles.Mfg==Path.Combine(p.Runtime,Engine.MfgFile),"actual VODKA runtime hashes and paths, including NR/RR/MFG");
+                    Check(p.Shared!=null && File.Exists(Path.Combine(p.Shared,"pipelines","drawn-pipelines.txt")),"auto-detect configured cache");
+                    Console.WriteLine($"Detected flags MFG={p.Mfg}, NR={p.Neural}, FG={p.FG}, cache={p.Shared!=null}");
+                    Check(File.Exists(Engine.Core),"runtime hashes and core");
+                    var info=Engine.StartInfo(p,gpu,false,tmp,verifiedFiles);
+                    info.ArgumentList.Clear();
+                    info.ArgumentList.Add("config");
+                    using var proc=System.Diagnostics.Process.Start(info)!;
+                    string stdout=proc.StandardOutput.ReadToEnd();
+                    string stderr=proc.StandardError.ReadToEnd();
+                    proc.WaitForExit();
+                    Console.WriteLine(stdout);
+                    Console.WriteLine(stderr);
+                    Check(proc.ExitCode==0 && stdout.Contains(tmp),"core isolated config");
+                }
+            }
+            if(Array.IndexOf(args,"--preview") is int i && i>=0)
+            {
+                var app=new Application();
+                var window=new MainWindow(gpu,p,tmp);
+                if(args.Contains("--demo"))
+                {
+                    // Fixed sample data for screenshots. No installation paths or save details.
+                    window=new MainWindow(new Gpu("NVIDIA RTX 5080",16384),
+                        new Preferences("","","",0,1,2){Neural=true,Mfg=true,Schedule=args.Contains("--adaptive")?3:0},tmp);
+                    window.machine=desktop;
+                    window.Hardware.Text=desktop.Summary;
+                    window.SourceInfo.Text="6 slots";
+                    window.TargetInfo.Text="6 slots";
+                    window.Headline.Text="Ready to continue";
+                    window.Transfer.Content="Saves match";
+                    window.Status.Text="Your saves and new cache entries stay in BLACK-TEA.";
+                    window.GamePath.Text=@"D:\Games\Example\game";
+                    window.Reuse.IsEnabled=true;
+                    window.Reuse.IsChecked=true;
+                    window.CacheInfo.Text="Read-only source   /   VODKA";
+                    window.Neural.IsEnabled=window.Ray.IsEnabled=window.Mfg.IsEnabled=true;
+                }
+                if(args.Contains("--native-preview"))
+                {
+                    window=new MainWindow(flagship.Gpu,p,tmp);
+                    window.machine=flagship;
+                    window.Hardware.Text=flagship.Summary;
+                    window.ShowPage(13);
+                    Check(window.NativeAA.Visibility==Visibility.Visible,"DLAA option on a simulated flagship with trusted runtime");
+                    window.NativeAA.IsChecked=true;
+                    window.NativeAA.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    Check(window.PlanDetails.Text.Contains("DLAA Native"),"native preview updates");
+                }
+                if(args.Contains("--playing"))window.SetActivity(false);
+                if(args.Contains("--preparing")){window.SetActivity(true);window.Meter(new(16257,24693),"00:02:15");window.Status.Text="Shaders   16,257 / 24,693";}
+                int page=Array.IndexOf(args,"--page");
+                if(page>=0)window.ShowPage(int.Parse(args[page+1]));
+                if(args.Contains("--transfer"))window.PreviewPicture(pictureFile);
+                int review=Array.IndexOf(args,"--inspect");
+                if(review>=0)window.RenderReview(SessionReview.Read(args[review+1]));
+                if(args.Contains("--all-pages"))
+                {
+                    for(int j=0;j<13;j++)
+                    {
+                        window.ShowPage(j);
+                        if(j>=4)Check(window.Rows.Children.Count>0,"visible options on page "+j);
+                        window.Surface.Measure(new Size(1136,742));
+                        window.Surface.Arrange(new Rect(0,0,1136,742));window.Surface.UpdateLayout();
+                    }
+                    var priorStatus=window.Status.Text;
+                    window.PreviewPicture(pictureFile);
+                    Check(window.Rows.Children.Count>=6,"transfer preview with differences");
+                    window.ShowPage(15);
+                    Check(window.Status.Text==priorStatus,"leaving transfer preview restores status");
+                    Check(window.Rows.Children.Count==6,"frame display example and controls");
+                    window.Meter(null,"00:00:00");
+                    Check(window.Gauge.Data==null,"no fictitious progress");
+                    window.Meter(new(1,1),"00:01:02");
+                    Check(window.Percent.Text=="100%" && window.Gauge.Data is EllipseGeometry,"complete progress ring");
+                    window.ShowPage(13);
+                    Check(window.PcCards.Children.Count==5 && window.PlanDetails.Text.Contains("FPS"),"PC preset page");
+                    var fixture=new MainWindow(desktop.Gpu,demo,tmp);
+                    fixture.machine=desktop;
+                    fixture.ShowPage(13);
+                    static void Click(System.Windows.Controls.Button b)=>b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                    Click((System.Windows.Controls.Button)fixture.PcCards.Children[0]);
+                    Check(!File.Exists(Path.Combine(tmp,"launcher.json")) && fixture.PlanDetails.Text.Contains("1280x720"),"preview has no side effects");
+                    Click(fixture.ApplyPreset);
+                    Check(fixture.UndoPreset.IsEnabled && Preferences.Load(desktop.Gpu,tmp).Pick("pcPreset")=="Minimum","apply from PC preset page");
+                    Click(fixture.UndoPreset);
+                    var restored=Preferences.Load(desktop.Gpu,tmp);
+                    Check(!fixture.UndoPreset.IsEnabled && restored.Pick("pcPreset")=="" && restored.Size==demo.Size && restored.Mfg,"restore previous settings");
+                    fixture.ShowPage(0);
+                    Click(fixture.HudLink);
+                    var startupRow=(System.Windows.Controls.Border)fixture.Rows.Children[1];
+                    var modePicker=(System.Windows.Controls.ComboBox)((System.Windows.Controls.Grid)startupRow.Child).Children[1];
+                    modePicker.SelectedIndex=1;
+                    var hudPrefs=Preferences.Load(desktop.Gpu,tmp);
+                    Check(hudPrefs.Overlay && hudPrefs.Pick("hudMode")=="FPS only","save FPS-only startup view from the launcher");
+                    modePicker.SelectedIndex=0;
+                    Check(!Preferences.Load(desktop.Gpu,tmp).Overlay,"turn startup overlay off from the launcher");
+                    Click(fixture.HudLink);
+                    Check(fixture.Priorities.Children.Count==3 && fixture.Schedules.Children.Count==2,"three priorities and separate compatibility controls");
+                    var beforeFocus=Preferences.Load(desktop.Gpu,tmp);
+                    foreach(var idx in new[]{0,2,1})
+                    {
+                        ((System.Windows.Controls.RadioButton)fixture.Priorities.Children[idx]).IsChecked=true;
+                        var selectedFocus=Preferences.Load(desktop.Gpu,tmp);
+                        Check(selectedFocus.RenderFocus==idx && selectedFocus.Schedule==beforeFocus.Schedule &&
+                            selectedFocus.Mode==beforeFocus.Mode && selectedFocus.Size==beforeFocus.Size &&
+                            selectedFocus.UpscaleLabel==beforeFocus.UpscaleLabel && selectedFocus.FG==beforeFocus.FG &&
+                            fixture.PlayLabel.Text=="Play • "+selectedFocus.FocusName,"persist independent priority "+idx);
+                    }
+                    window.ShowPage(5);
+                    window.Filter.Text="DLSS 5";
+                    Check(window.Rows.Children.Cast<FrameworkElement>().Any(e=>e.Visibility==Visibility.Visible),"search neural options");
+                    var firstRow=(System.Windows.Controls.Border)window.Rows.Children[0];
+                    var picker=(System.Windows.Controls.ComboBox)((System.Windows.Controls.Grid)firstRow.Child).Children[1];
+                    picker.ApplyTemplate();
+                    Check(picker.Template.FindName("PART_Popup",picker)!=null && !string.IsNullOrEmpty(picker.Text),"selector supports opening and selected text");
+                    window.ShowPage(0);
+                }
+                var view=window.Surface;
+                view.Measure(new Size(1136,742));
+                view.Arrange(new Rect(0,0,1136,742));
+                view.UpdateLayout();
+                var bitmap=new RenderTargetBitmap(1136,742,96,96,PixelFormats.Pbgra32);
+                bitmap.Render(view);
+                var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(bitmap));
+                using var output=File.Create(args[i+1]);
+                png.Save(output);
+            }
+            Console.WriteLine($"Passed {checks} checks.");
+        }
+        finally{Directory.Delete(tmp,true);}
+    }
+}

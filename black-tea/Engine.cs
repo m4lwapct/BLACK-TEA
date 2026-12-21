@@ -1,0 +1,437 @@
+// BLACK-TEA | GPL-3.0-or-later
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Security.Cryptography;
+
+namespace BlackTea;
+
+partial record Gpu(string Name, int MiB)
+{
+    public int MaxGeneration => Regex.IsMatch(Name, @"RTX\s+50\d\d") ? 4 :
+        Regex.IsMatch(Name, @"RTX\s+40\d\d") ? 2 : 1;
+    static Gpu DetectSmi()
+    {
+        try
+        {
+            var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"nvidia-smi.exe"),
+                "--query-gpu=name,memory.total --format=csv,noheader,nounits")
+                { UseShellExecute=false, CreateNoWindow=true, RedirectStandardOutput=true };
+            using var proc = Process.Start(psi)!;
+            if (proc.WaitForExit(3500) && proc.ExitCode == 0)
+            {
+                var values = proc.StandardOutput.ReadToEnd().Split('\n').Select(x => x.Split(','))
+                    .Where(x => x.Length==2 && (x[0].Contains("RTX") || x[0].Contains("GTX")) && int.TryParse(x[1],out _))
+                    .Select(x => new Gpu(x[0].Trim(),int.Parse(x[1]))).MaxBy(g => g.MiB);
+                if (values != null) return values;
+            }
+        }
+        catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception) {}
+        return new("Unknown",0);
+    }
+}
+
+partial record Preferences(string Game, string Runtime, string Source, int Mode, int Size, int FG)
+{
+    public static readonly string[] Sizes = ["1920x1080","2560x1440","3840x2160"];
+    public static readonly string[] Modes = ["Balanced","Performance","Baseline","Quality"];
+    public string Cache { get; init; } = "";
+    public bool Share { get; init; } = true;
+    public bool Neural { get; init; }
+    public bool Mfg { get; init; }
+    public bool Ray { get; init; }
+    public bool FullPrep { get; init; }
+    // Zero defaults also apply when loading a 0.1/0.2 configuration.
+    public int Materials { get; init; }
+    public int Schedule { get; init; }
+    public int RenderFocus { get; init; } = 1;
+    public static readonly string[] FocusNames = ["FPS", "Balanced", "Graphics"];
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string FocusName => FocusNames[RenderFocus is >=0 and <=2 ? RenderFocus : 1];
+    public int Cap { get; init; }
+    public int Detail { get; init; }
+    public int Sharpen { get; init; }
+    public bool Boost { get; init; }
+    public bool Overlay { get; init; }
+    public bool Dred { get; init; } = true;
+    public bool NoTearing { get; init; }
+    public static readonly string[] Scheduling = ["Stable","Fast","Recovery","Adaptive"];
+    public static readonly string[] Caps = ["60","40","30","20"];
+    public static readonly string[] Details = ["Auto","Full","−1 mip","−2 mips"];
+    public static readonly string[] Sharpness = ["Preset","Off","10%","20%"];
+    public Preferences SafeSettings() => this with {
+        Schedule=2, Materials=0, Dred=true, Mfg=false, FG=1, Neural=false, Ray=false,
+        Mode=0, Size=Math.Min(Size,1), Detail=2, Boost=false, Cap=1, Sharpen=1
+    };
+    public int NrScale { get; init; }
+    public static readonly string[] FixNames = ["Targeted","Full","Off"];
+    public static readonly string[] NrNames = ["Auto","50%","75%","100%","25%"];
+    // Adjust only the neural pass. The display and DLSS SR scale stay independent.
+    public int ModelPercent(Gpu gpu)
+    {
+        if(Overrides.GetValueOrDefault("neural_rendering_scale")=="default")return 100;
+        if(NrScale!=0) return NrScale switch {1=>50,2=>75,4=>25,_=>100};
+        if(Mode==2)return 100;
+        if(Mode==1 || gpu.MiB is >0 and <10000 || Resolution.StartsWith("3840")) return 50;
+        if(Mode==3 || Size==0 || gpu.MiB>=16000) return 75;
+        return 50;
+    }
+    public string ModelSize(Gpu gpu)
+    {
+        int percent=ModelPercent(gpu);
+        return string.Join(" × ",Resolution.Split('x').Select(n=>int.Parse(n)*percent/100));
+    }
+    public static string Local => Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    public static string Roaming => Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+    public static string Home => Path.Combine(Local,"BLACK-TEA");
+    public static string Target => Path.Combine(Home,"data",Saves.Title,"saves");
+    public static string Vodka => Path.Combine(Roaming,"app.skuza.vodka");
+    public string Exe => Path.Combine(Game,"game_scarlett_master.exe");
+    public string Resolution => Pick("output",Sizes[Size]);
+    public string Scale => Mode switch {1 when Size==0=>"0.58",1=>"0.5",3=>"0.77",_=>"0.6666666666666666"};
+    public string DlssMode => Scale switch {"0.58"=>"Balanced","0.5"=>"Performance","0.77"=>"Ultra Quality",_=>"Quality"};
+    public static bool IsCache(string? root) => !string.IsNullOrWhiteSpace(root) &&
+        Path.IsPathFullyQualified(root) && !Path.TrimEndingDirectorySeparator(Path.GetFullPath(root))
+            .Equals(Path.Combine(Home,"cache"),StringComparison.OrdinalIgnoreCase) &&
+        (Directory.Exists(Path.Combine(root,"shaders")) || Directory.Exists(Path.Combine(root,"pipelines","blobs")));
+    public string? Shared => Share && IsCache(Cache) ? Cache : null;
+    public static string FindCache(string runtime,string configured) =>
+        new[]{configured,Path.Combine(Local,"CNF-Larp-Community","cache"),Path.Combine(Local,"larp","cache"),
+            Path.Combine(Vodka,"cache"),Path.Combine(runtime,"cache")}.FirstOrDefault(IsCache) ?? "";
+    public int MaxFG(Gpu gpu) => Generator=="fsr"?2: Generator=="xess"?2:Mfg && gpu.MaxGeneration>=2 ? 4 : gpu.MaxGeneration;
+    public string Model(Gpu gpu) => Pick("console") switch {
+        "Series S"=>"series-s","Series X"=>"series-x",
+        "Auto" or "" when Pick("pcPreset") is "Minimum" or "Light" or "Balanced"=>"series-s",
+        "Auto" or "" when Pick("pcPreset") is "High" or "Ultra"=>"series-x",
+        _=> !Resolution.StartsWith("3840") && (Mode==1 || (Mode!=3 && gpu.MiB is >0 and <10000)) ? "series-s" : "series-x"
+    };
+    public static Preferences Load(Gpu gpu,string? configHome=null)
+    {
+        configHome ??= Home;
+        string game="", runtime="", data="", resolution="", cache="";
+        bool mfg=false, neural=false;
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(Vodka,"launcher-config.json")));
+            var paths=doc.RootElement.GetProperty("paths");
+            string Read(string k) => paths.TryGetProperty(k,out var v) ? v.GetString() ?? "" : "";
+            cache=Read("cacheDir"); game=Read("gameDir"); data=Read("dataDir"); runtime=Path.GetDirectoryName(Read("larpExe")) ?? "";
+            var launch=doc.RootElement.GetProperty("launch");
+            mfg=launch.TryGetProperty("useMfgUnlocker",out var flag) && flag.ValueKind==JsonValueKind.True;
+            resolution=launch.GetProperty("resolution").GetString() ?? "";
+        }
+        catch (Exception e) when (e is IOException or JsonException or KeyNotFoundException or InvalidOperationException or UnauthorizedAccessException) {}
+        try
+        {
+            var ini=Path.Combine(configHome,"data",Saves.Title,"settings.ini");
+            neural=File.Exists(ini) && File.ReadLines(ini).Any(s=>Regex.IsMatch(s,@"^\s*neural_rendering\s*=\s*on\s*$",RegexOptions.IgnoreCase));
+        }
+        catch(Exception e) when (e is IOException or UnauthorizedAccessException) {}
+        var candidates = new[]{data,Path.Combine(Vodka,"data"),runtime,Path.Combine(Local,"larp","data")};
+        var source = candidates.Select(Saves.Locate).FirstOrDefault(p => p!=null) ?? "";
+        int size=Array.IndexOf(Sizes,resolution);
+        var found = new Preferences(game,runtime,source,0,size<0 ? 0 : size,Math.Min(2,gpu.MaxGeneration))
+        {Cache=FindCache(runtime,cache), Mfg=mfg && Engine.Installed(runtime,Engine.MfgFile),
+         Neural=neural && Engine.Installed(runtime,Engine.NrFile)};
+        // Preserve upgrades. Only new installations start from a PC preset.
+        if(!File.Exists(Path.Combine(configHome,"launcher.json")) &&
+           !File.Exists(Path.Combine(configHome,"data",Saves.Title,"settings.ini")))
+        {
+            var machine=Machine.Read(gpu);
+            return PcPresets.Apply(found,machine,PcPresets.Recommend(machine).Tier,PcPresets.Dlss(found,gpu));
+        }
+        try
+        {
+            var json=File.ReadAllText(Path.Combine(configHome,"launcher.json"));
+            var p=JsonSerializer.Deserialize<Preferences>(json);
+            if (p!=null && p.Size is >=0 and <3 && p.Mode is >=0 and <4 && p.Game!=null && p.Source!=null && p.Runtime!=null)
+            {
+                if(p.Launch==null || p.Bindings==null || p.Overrides==null || p.LastProfile==null)return found;
+                if(!json.Contains("\"Share\"")) p=p with { Mfg=found.Mfg, Neural=found.Neural };
+                return p with { Schedule=p.Schedule==2?2:0, RenderFocus=p.RenderFocus is >=0 and <=2?p.RenderFocus:1, Cap=p.Cap is >=0 and <4?p.Cap:0,
+                    Detail=p.Detail is >=0 and <4?p.Detail:0, Sharpen=p.Sharpen is >=0 and <4?p.Sharpen:0,
+                    Materials=p.Materials is >=0 and <3?p.Materials:0, NrScale=p.NrScale is >=0 and <5?p.NrScale:0,
+                    FG=Math.Clamp(p.FG,1,p.MaxFG(gpu)), Source=Directory.Exists(p.Source)?p.Source:source,
+                    Runtime=Directory.Exists(p.Runtime)?p.Runtime:runtime,
+                    Cache=IsCache(p.Cache)?p.Cache:FindCache(p.Runtime,cache) };
+            }
+        }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) {}
+        return found;
+    }
+    public void Store(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        var settings=Path.Combine(directory,"launcher.json");
+        var tmp = settings + "." + Guid.NewGuid().ToString("N");
+        File.WriteAllText(tmp,JsonSerializer.Serialize(new{Game,Runtime,Source,Mode,Size,FG,Cache,Share,Neural,Mfg,Ray,FullPrep,Materials,NrScale,Schedule,RenderFocus,Cap,Detail,Sharpen,Boost,Overlay,Dred,NoTearing,Launch,Overrides,Bindings,LastProfile}));
+        File.Move(tmp,settings,true);
+    }
+}
+
+record RuntimeFiles(string Dlss,string Streamline,string? Mfg,Dictionary<string,string>? Extras=null);
+
+static class Engine
+{
+    public static string Bin => AppContext.BaseDirectory;
+    public static string Core => Path.Combine(Bin,"black-tea-core.exe");
+    public static bool Running => new[]{"vodka","black-tea-core","larp"}.Any(n =>
+    {
+        var list=Process.GetProcessesByName(n);
+        foreach (var proc in list) proc.Dispose();
+        return list.Length>0;
+    });
+
+    // Same x64 runtime digests as scripts/get-runtimes.ps1 at VODKA v0.7.5.
+    // Keep proprietary add-ons out of source control and out of the portable ZIP.
+    static readonly Dictionary<string,string> Required = new(){
+        [@"D3D12\D3D12Core.dll"]="70A6D47D335B4A15180544C01A35B84474522A369DC582D85FE057313A3AEAA0",
+        [@"dlss\nvngx_dlss.dll"]="D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E",
+        [@"streamline\sl.interposer.dll"]="B1D7395AEBD7B9722841D64DCF7433680020B6A8E421F851C16D5BA0C2182EDF",
+        [@"streamline\sl.common.dll"]="38EEA3B4209AFC455636EA372B5933D65FCC13BECEC6C84D101DCFC4D8648F75",
+        [@"streamline\sl.dlss_g.dll"]="3ED9538DF724993BEA8A050195A6A78B9C8C8A566D5B05ADE477AAB3C390E90F",
+        [@"streamline\sl.reflex.dll"]="443577E869352436FF7EC8F4D9C90418D3E95368436CE219261E0F4F07A38122",
+        [@"streamline\sl.pcl.dll"]="5698C38E722318681F215C9FE68E45B9BEDD51378ACC699D8EEE26E961E57770",
+        [@"streamline\nvngx_dlssg.dll"]="8D59D49B36410DD6B62FEF2503A5871D347415BD85D943FA0848563A95DD50C7"
+    };
+    internal static bool Valid(string file,string hash)
+    {
+        if (!File.Exists(file)) return false;
+        using var input=File.OpenRead(file);
+        return Convert.ToHexString(SHA256.HashData(input))==hash;
+    }
+    public const string NrFile=@"dlss\nvngx_dlssnr.dll";
+    public const string RrFile=@"dlss\nvngx_dlssd.dll";
+    public const string MfgFile=@"mfg\MFGUnlocker.dll";
+    static readonly Dictionary<string,string> Optional=new(){
+        [@"dlss-int8\dlssg_sm86.dll"]="898190FE1521027CD6B3A2A881A2558A993BE7DBF9C94EC90C6128E36F634A56",
+        [@"dlss-int8\dlssg_sm86\backend\sm86_backend.dll"]="2E73FF16DB16CF75BD9AECFDBE918520C112DB4595572602BAB0BE311E472FDB",
+        [@"dlss-int8\dlssg_sm86\kernels\fg_kernels.dll"]="1B98A185873EDEFBFAC0FBC2874B1DA85289B84C963D340F87C7CC5E7EAFF7B3",
+        [@"dlss-int8\dlssg_sm86\runtime\nvngx_dlssg.dll"]="CADEE1AA6DB3907BABDC3285DA2AEBC4553D92B89C38BA3EAE8ABD8BBA1BEA72",
+        [@"dlss-int8\dlssg_sm86\sr\nvngx_dlss.dll"]="858CCFF96360C3098DB9264CD6F13D04A027E09B6CE7AD5BBC297570E824B4F2",
+        [@"dlss-int8\dlssg_sm86\sr\sr_kernels.dll"]="DA77FB2EE39137145545511B68A179C85942B32615DDC615DCC4807A9C48801C",
+        [@"dlss-int8\dlssg_sm86\rr\nvngx_dlssd.dll"]="8BE37E0DA7A04852A84E45315F7D231CA59A3C3C71F6B4EA9680E883966B3CBF",
+        [@"dlss-int8\dlssg_sm86\rr\rr_kernels.dll"]="66450C1E516C8341323ADB95EB4B872B8165EE6BEC0EDC0C7919368C94D4CC7A",
+        [@"fsr\amd_fidelityfx_loader_dx12.dll"]="E2191D3C0828BE45EB8AFFD4E3EC0378F2293ADC345B772A7170EDCF3B021ECB",
+        [@"fsr\amd_fidelityfx_upscaler_dx12.dll"]="AAD4FCCCCB29084A655F9A4F9F613BD22C8C03FB4A0F8840148CC6543B4CCACE",
+        [@"fsr\amd_fidelityfx_framegeneration_dx12.dll"]="E6843252F58B0341A0D80F6A20BC0D840643EE95BC48C22CAC08745344577BB6",
+        [@"xess\libxess.dll"]="251659DD84A3E84DE67C886A4186E01F3ECA49B00641906FE38BB6B807E5D5B7",
+        [@"xess\libxess_fg.dll"]="EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27",
+        [@"xess\libxell.dll"]="D2030DCD694FDA8F2EC7E044B13E6DB8F0B56D4BA9113A5EFAD334E3F3DED8C7",
+        [@"SDL3.dll"]="66844F10251CC1C10619ED5D8E4E3224F564900EE6D69BA87D63DE782ADDAE40",
+        [NrFile]="2BC19BC09A7B89DD44F73E2AC0108FCC586E2154BDD0830F242F4F040E28789F",
+        [RrFile]="B49435AE346F227FEAFE7BBE937D88277EA0EE7323975EC06488F377FDB46CEE",
+        [MfgFile]="AE31D1D40AD47C017E7A61C94B40EE828475EBC544BF4A84711C70B7FA46DB7C"
+    };
+    static IEnumerable<string> Locations(string root) =>
+        new[]{root,Bin}.Where(r=>!string.IsNullOrWhiteSpace(r) && Path.IsPathFullyQualified(r))
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+    public static bool Installed(string root,string relative) => Locations(root).Any(r=>File.Exists(Path.Combine(r,relative)));
+
+    internal static bool RequiresDlss(Preferences p,bool shaders) =>
+        !shaders && (p.ActualUpscaler=="dlss" || p.Neural || p.Ray || p.Pick("dlssInt8")!="" || (p.FG>1 && p.Generator=="dlss"));
+
+    public static RuntimeFiles Prepare(Preferences p,Gpu gpu,bool shaders=false)
+    {
+        if(!Gpu.CpuReady())throw new IOException("This core requires an x86-64-v3 CPU with AVX2.");
+        if (!File.Exists(Core) || !File.Exists(Path.Combine(Bin,@"shader-replace\nvidia-od\191ecaed66eea3b1.compute.dxil")))
+            throw new IOException("Extract the full BLACK-TEA archive before launching.");
+        if(p.Pick("larpExe") is {Length:>0} custom)
+        {
+            using var input=File.OpenRead(Core);
+            if(!Valid(custom,Convert.ToHexString(SHA256.HashData(input))))throw new IOException("Choose the matching BLACK-TEA core from this build.");
+        }
+        if (!File.Exists(p.Exe)) throw new IOException("Select the folder containing game_scarlett_master.exe.");
+        if(gpu.IsGtx && RequiresDlss(p,shaders))
+            throw new IOException("GTX needs a non-DLSS profile. Apply a PC preset for game TAAU, or choose FSR in Upscaling and turn off RTX features.");
+        var roots=Locations(p.Runtime);
+        string Resolve(string subfolder,IEnumerable<string> names)
+        {
+            var files=names.ToArray();
+            foreach(string root in roots)
+                if(files.All(f=>Valid(Path.Combine(root,f), Required.TryGetValue(f,out var hash)?hash:Optional[f])))
+                    return Path.Combine(root,subfolder);
+            throw new IOException("Missing or incompatible graphics files. Select a VODKA 0.7.5 runtime folder or install matching files locally.\n\n"+string.Join("\n",files));
+        }
+        var dlssFiles=new List<string>{@"dlss\nvngx_dlss.dll"};
+        if(p.Neural && !shaders) dlssFiles.Add(NrFile);
+        if(p.Ray && !shaders) dlssFiles.Add(RrFile);
+        // F10 can enable NR or RR even if initially off. Validate any installed
+        // optional model in the selected directory before exposing it to NGX.
+        var dlss="";
+        if(!shaders && !gpu.IsGtx)
+        {
+            // Separate installations may have different optional file sets.
+            var choices=roots.Select(r=>Path.Combine(r,"dlss")).OrderByDescending(r=>File.Exists(Path.Combine(r,Path.GetFileName(NrFile))));
+            dlss=choices.FirstOrDefault(r=>dlssFiles.All(f=>Valid(Path.Combine(r,Path.GetFileName(f)),
+                Required.TryGetValue(f,out var hash)?hash:Optional[f])) && new[]{NrFile,RrFile}.All(f=>{
+                    var full=Path.Combine(r,Path.GetFileName(f));
+                    return !File.Exists(full)||Valid(full,Optional[f]);
+                })) ?? "";
+            if(dlss=="" && RequiresDlss(p,shaders))
+                throw new IOException("DLSS files are missing or incompatible. Choose a matching runtime folder or use a PC preset with game upscaling.");
+        }
+        var extras=new Dictionary<string,string>();
+        if(!shaders)
+        {
+            foreach(var (folder,name) in new[]{("fsr","LARP_FSR_PATH"),("xess","LARP_XESS_PATH"),("dlss-int8","LARP_DLSS_INT8_DIR")})
+            {
+                var files=Optional.Keys.Where(k=>k.StartsWith(folder+@"\")).ToArray();
+                bool needed=folder=="dlss-int8"?p.Pick("dlssInt8")!="":p.ActualUpscaler==folder||(p.FG>1 && p.Generator==folder);
+                if(!needed && (folder=="dlss-int8" || !files.All(k=>Installed(p.Runtime,k)))) continue;
+                try {extras[name]=Resolve(folder,files);}
+                catch(IOException) when(!needed) { }
+            }
+            if(p.Pick("dsInput")=="sdl" || Installed(p.Runtime,"SDL3.dll"))
+            {
+                try { extras["LARP_SDL_PATH"]=Resolve("",["SDL3.dll"]); }
+                catch(IOException) when(p.Pick("dsInput")!="sdl") { }
+            }
+            if(p.Pick("dlssInt8")!="") extras["LARP_DLSS_INT8"]=p.Pick("dlssInt8");
+        }
+        bool frameGen=p.FG>1 && p.Generator=="dlss" && !shaders;
+        // Streamline also provides Reflex on gameplay runs without generated frames.
+        string sl="";
+        if(!shaders)
+        {
+            try { sl=Resolve("streamline",Required.Keys.Where(k=>k.StartsWith("streamline"))); }
+            catch(IOException) when(!frameGen) { /* allow the native Reflex backend */ }
+        }
+        string? mfg=null;
+        if(frameGen && p.Mfg && p.Pick("dlssInt8")=="")
+        {
+            mfg=p.Pick("mfgUnlocker");
+            if(mfg=="") mfg=Path.Combine(Resolve("mfg",[MfgFile]),"MFGUnlocker.dll");
+            if(!Valid(mfg,Optional[MfgFile]))throw new IOException("The selected MFG library does not match the supported version.");
+        }
+
+        // Agility SDK resolves D3D12Core relative to the application, unlike NGX.
+        const string rel=@"D3D12\D3D12Core.dll";
+        var dest=Path.Combine(Bin,rel);
+        if (!Valid(dest,Required[rel]))
+        {
+            if(File.Exists(dest)) throw new IOException("The local D3D12 runtime does not match this build. Extract a clean copy.");
+            var src=Path.Combine(Resolve("D3D12",[rel]),"D3D12Core.dll");
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            var temp = dest + ".part-" + Guid.NewGuid().ToString("N");
+            try
+            {
+                File.Copy(src,temp);
+                if (!Valid(temp,Required[rel])) throw new IOException("D3D12 file verification failed.");
+                File.Move(temp,dest);
+            }
+            finally { if (File.Exists(temp)) File.Delete(temp); }
+        }
+        return new(dlss,sl,mfg,extras);
+    }
+
+    public static ProcessStartInfo StartInfo(Preferences p,Gpu gpu,bool shaders,string home,RuntimeFiles? files=null)
+    {
+        var info = new ProcessStartInfo(p.Pick("larpExe",Core)) { WorkingDirectory=Bin, UseShellExecute=false, CreateNoWindow=true,
+            RedirectStandardError=true,RedirectStandardOutput=true,StandardErrorEncoding=Encoding.UTF8,StandardOutputEncoding=Encoding.UTF8 };
+        string[] args = shaders ? ["prepare-shaders",p.Game,"--prepare-mode",p.FullPrep?"full":p.Pick("prepareMode","balanced")]
+            : ["run",p.Exe,"--execute","--console",p.Model(gpu)];
+        foreach (var arg in args) info.ArgumentList.Add(arg);
+        var env=info.Environment;
+        foreach(var key in env.Keys.Where(k=>k.StartsWith("LARP_",StringComparison.OrdinalIgnoreCase) ||
+                        k.StartsWith("BLACK_TEA_",StringComparison.OrdinalIgnoreCase) || k.StartsWith("VODKA_",StringComparison.OrdinalIgnoreCase)).ToList()) env.Remove(key);
+        env["LARP_GAME_DIR"]=p.Game;
+        env["LARP_LOG"]="info";
+        env["NO_COLOR"]="1";
+        env["LARP_MNK_BINDINGS"]=Path.Combine(home,"bindings.ini");
+        env["LARP_DATA_DIR"]=Path.Combine(home,"data");
+        env["LARP_CACHE_DIR"]=Path.Combine(home,"cache");
+        env["LARP_SHADER_REPLACE"]=Path.Combine(Bin,"shader-replace");
+        if(p.Shared is string shared) env["BLACK_TEA_CACHE_SOURCE"]=shared;
+        if(files?.Dlss is {Length:>0} dlss)env["LARP_DLSS_PATH"]=dlss;
+        if(!shaders && files?.Streamline is { Length: >0 } plugins)
+        {
+            env["LARP_STREAMLINE_DIR"]=plugins;
+            if(p.FG>1 && p.Mfg && p.Generator=="dlss" && files.Mfg is string path) env["LARP_MFG_UNLOCKER"]=path;
+        }
+        // Use the same translation variant during preparation and gameplay.
+        // Leave the global promotion switch untouched in Targeted mode.
+        if(p.Materials==0) env["LARP_NVIDIA_MATERIAL_FLICKER"]="1";
+        if(p.Materials==1) env["LARP_PROMOTE_BINDINGS"]="0";
+        // Resolution is the sole launch-only entry in the core catalog.
+        // Every editable picture setting is shared with the F10 menu via INI.
+        env["LARP_NO_MODS"]="1";
+        env["LARP_RESOLUTION"]=p.Resolution;
+        if(!shaders && files?.Extras is {} extra)foreach(var pair in extra) env[pair.Key]=pair.Value;
+        if(p.NoTearing) env["LARP_NO_TEARING"]="1";
+        if(!shaders)
+        {
+            if(p.Overlay)env["LARP_PERF_OVERLAY"]=p.Pick("hudMode") switch {"FPS only"=>"fps","Timing"=>"mini",_=>"1"};
+            if(p.Pick("hudCorner") is "Top right" or "Bottom left" or "Bottom right")env["BLACK_TEA_HUD_CORNER"]=p.Pick("hudCorner");
+        }
+        if(p.Dred && !shaders) env["LARP_D3D12_DRED"]="hw";
+        env["LARP_RT"]="hardware";
+        // Keep GPU overlap on Stable, serialize lighting and phase 11 on
+        // the CPU. Recovery additionally removes auxiliary queue overlap.
+        env["LARP_ASYNC_COMPUTE"]=p.Schedule==2 ? "0" : "1";
+        if(p.Schedule==3 && !shaders)
+        {
+            // Adaptive starts serial. Only the core can open a split per wave.
+            env["BLACK_TEA_ADAPTIVE"]="1";
+            env["LARP_LIGHTING_SPLIT"]="1";
+            env["LARP_P11_SPLIT"]="1";
+            env["LARP_LIGHTING_SPLIT_3WAY"]="0";
+            env["LARP_LIGHTING_SPLIT_4WAY"]="0";
+        }
+        else if(p.Schedule!=1)
+        {
+            env["LARP_LIGHTING_SPLIT"]="0";
+            env["LARP_P11_SPLIT"]="0";
+        }
+        if(p.Schedule==2)
+        {
+            if(!shaders) env["BLACK_TEA_CHECK_DISPATCH"]="1";
+            env["LARP_ONE_QUEUE"]="1";
+            env["LARP_SEND_AS_PREPARED"]="0";
+            env["LARP_OPT_FEED_UNLOCKED"]="0";
+        }
+        env["BLACK_TEA_VRAM"]=p.Mode switch {0 or 3=>"balanced",1=>"fast",_=>"base"};
+        env["BLACK_TEA_FG"]=!shaders && p.FG>1?"1":"0";
+        if(p.Mode!=2 && p.Schedule!=2)
+        {
+            // Recover startup workers after a memory dip. During play keep
+            // capacity for draw requests without taking all logical CPUs.
+            env["LARP_PIPELINE_RECOVERY"]="1";
+            // Card-only heaps. Keep upload, readback and large resources on the
+            // original path. Never reduce texture resolution to fit this pool.
+            if((gpu.IsGtx || gpu.IsRtx) && gpu.MiB is >0 and <13000)
+                env["LARP_CARD_HEAP_MB"]=gpu.MiB<=6400?"32":"64";
+            env["LARP_IN_WORLD_PIPELINE_WORKERS"]=Math.Clamp(Environment.ProcessorCount/4,1,4).ToString();
+            // The NR model and frame buffers compete with the resident PSOs.
+            // Keep normal drawn preloads, skip speculative retention under load.
+            env["LARP_TEXTURE_AT_CACHE"]="1";
+            if(gpu.MiB is >0 and <16000) env["LARP_DLSS_KEEP_SR"]="0";
+            if(!p.Neural && !p.Ray && gpu.MiB>=16000 && GC.GetGCMemoryInfo().TotalAvailableMemoryBytes >= 24L<<30)
+            {
+                env["LARP_KEEP_GRAPHICS_PIPELINES"]="base";
+                env["LARP_KEEP_MIN_FREE_MB"]="6144";
+            }
+        }
+        LaunchPolicy.Apply(info,p,gpu,shaders,home);
+        env.Remove("BLACK_TEA_FOCUS");
+        if(!shaders) env["BLACK_TEA_FOCUS"]=p.FocusName;
+        PcPresets.LimitMemory(env,p,Machine.Read(gpu).RamMiB,Environment.ProcessorCount);
+        env.Remove("TEA_DRIVE_CASE");
+        env.Remove("TEA_QUEUE_CONTROL");
+        if (!shaders && gpu.IsRtx && p.Schedule==0 && env["LARP_ASYNC_COMPUTE"]=="1"
+            && !env.ContainsKey("LARP_SUBRENDER_WORKERS") && !env.ContainsKey("LARP_ONE_QUEUE")
+            && Environment.GetEnvironmentVariable("TEA_QUEUE_CONTROL")!="1")
+        {
+            // Five native workers fit both sets of contexts without extending
+            // the title's arrays or disabling its compute queue.
+            env["LARP_SUBRENDER_WORKERS"]="5";
+            env["TEA_DRIVE_CASE"]="rtx_overlap";
+        }
+        return info;
+    }
+
+    public static string Header(Preferences p,Gpu gpu) =>
+        $"BLACK-TEA 0.7.0-rc.5 | {gpu.Id} | {p.Model(gpu)} | {p.Resolution} | {p.UpscaleLabel} | PC {p.Pick("pcPreset","Custom")} | Profile {Profile.Fingerprint(p)} | FG {p.FG} | NR {(p.Neural?p.ModelPercent(gpu):0)} | Materials {Preferences.FixNames[p.Materials]} | RR {p.Ray} | MFG {p.Mfg} | {Preferences.Modes[p.Mode]} | {Preferences.Scheduling[p.Schedule]} | Cap {Preferences.Caps[p.Cap]} | Mip {p.Detail} | Sharp {p.Sharpen} | Boost {p.Boost} | DRED {p.Dred} | Sync {p.NoTearing}"+(p.FocusName=="Balanced"?"":" | Focus "+p.FocusName);
+}

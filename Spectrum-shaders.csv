@@ -1,0 +1,234 @@
+Container ID,Module,Stage,Program or family,Prism fast skip reason,Spectrum fast result,Recorded pipeline references,Prism replacement logged,Input semantics,Output semantics,Bytes
+002e93a6cc2aa355,shaders.rpf,Compute,CS_TraceShadowRays_Half,Descriptor read as raw data,Validated replacement,1,Yes,,,20472
+07c93bfb77fecebb,shaders.rpf,Compute,CS_TraceShadowRays_Full,Descriptor read as raw data,Validated replacement,1,Yes,,,18040
+0e64f14fae060d04,shaders.rpf,Compute,CS_TraceShadowRays_Quarter,Descriptor read as raw data,Validated replacement,1,Yes,,,23080
+96ccb14ef981fd85,shaders.rpf,Compute,CS_TraceShadowRays_Eighth,Descriptor read as raw data,Validated replacement,1,Yes,,,27060
+dbdbf36298727135,shaders.rpf,Compute,TraceShadowRays_FullAdaptive,Descriptor read as raw data,Validated replacement,1,Yes,,,29852
+e4a9f58e3acfcf7b,shaders.rpf,Compute,CS_ProjDecalResolve_Scalarized,Divergent group barrier,Validated replacement,1,Yes,,,10056
+03861c67cb9ceb8d,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2716
+042f2bfe37649d13,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2716
+045a2a33f42ad000,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+07ff6eaeedcaaf3a,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+0bda3519e1a6e40d,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+0d1b6e5019557fcc,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2672
+0d98ad0e9193ac3d,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2696
+0f2b50e2a934842e,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+10ab256e1944bcdb,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2676
+10ee473ac801b6c9,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2704
+10f8bf64a668084f,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+117429535bd6d553,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+131def9c81254192,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+140ee4ee6011e34a,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2716
+14eacf2cab44abf3,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+15ca62b3d9448565,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2744
+15d5f6852b145a77,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2824
+1a4030a585af345b,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+1b3b3a73d64d9f11,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+1c6f85459891c5a1,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2716
+1e2b65513d93a26a,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2716
+20ac03d0c474e01c,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2728
+25d0d8a77d89a6bf,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2720
+284072a3d9f4b7f1,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2676
+2ae59bd4c3646a6f,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+2bf19d2e6659abcd,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2704
+31d74f060dce8087,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position,SV_Position TEXCOORD,2500
+320112c20add577a,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+32eb5131adf48014,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+3301a607dc675a57,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2800
+33d2bc4c48506e07,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position,SV_Position TEXCOORD,2496
+3451632de2c1eec7,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position,SV_Position TEXCOORD,2504
+3563112e4e442fd8,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2664
+36699d5ebc0823c4,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2668
+3b8fd77bac3dce6c,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+3bb567eeb782ec1c,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+3bc4e0c5a553b403,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2720
+3bd157d19115c3c0,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2680
+3f138db554ab4d21,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+429da701a42e35b0,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+42e4afe8a555739d,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2724
+435258df8725fbe5,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+448482000da23c28,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+4502e2eba4fd3d2f,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2664
+460d4df40303f284,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+46f1608dd7c8fa67,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2672
+474cd528274958aa,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2724
+4751abde881a7ed3,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2688
+49420daf53a8dcd6,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2804
+496a309157f438da,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2788
+4b9d2402bfd23933,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+4bd913bd11d2201b,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position,SV_Position TEXCOORD,2504
+4da897dde7b66489,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2680
+5282d7442b0f4da1,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2676
+553e32aa28d9bc88,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2728
+55ce410fe4b681f0,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+56efb7939f7ab018,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2716
+57bc3001951308d7,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2816
+5bc906bdc229d6ca,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2804
+60655788ad346ffd,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2716
+6333e1229dbde83f,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2672
+6429356c4ec68b3f,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+66ca0cc4bd8771f2,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2704
+675c0cbfdb6d9a7a,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+67a7ce77d1b4dcf0,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2720
+69231a1263f6a494,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+6c2a92465da6738e,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2716
+6d0a738f700795c8,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+712505cb1a6a7a63,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2716
+72d7e384aad08933,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+7335a42d9cf4227d,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2688
+7400ce996801dbdb,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+741e07cac1e7008c,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2688
+7581a7517a8de3a2,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2672
+7722e2c6665753ab,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+78241702ca8c42be,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2720
+78eef8bfeba20fa9,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+794ad4892f6d615c,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2664
+7a7ee5bb6b85da3d,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2668
+7c7caa58b2fa8342,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2716
+7d58c6ba0cefdd1d,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+7e66b159a7f401e7,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2676
+7f021c90e543ca8b,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+80d5943ff96ef72c,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2668
+8126cf2dc6ce0c21,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+8199ae1bb040014d,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2664
+83430da7721626ef,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+83ddff8e6c3368b5,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2736
+83ff401a49f6edf2,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2792
+845adb5562a92175,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+8549c9f0b20fa2c7,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2816
+88cdcc6833c85c12,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+8adc36ff56409840,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2744
+8c0d0dfe7531c5e8,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2688
+8cf49c6770ae0810,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+914892fa60318075,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2676
+91959f454ccf0165,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2716
+91bd6322d48304a9,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+928cc89e39b3dd14,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+9633604625ed250e,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+96a4ecfc019da200,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2704
+975a59f301711e7c,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2836
+9a7437a5991b55d2,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2716
+9b384468385fd7c6,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+9c3bb7c93e9645bb,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+9da4026ded69826b,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2676
+9ebe90f37905d46b,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2676
+9f71b31ab319d328,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2672
+a15f07a630a2c9f8,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2736
+a2887c0662fbaab2,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2720
+a42458d974d4c728,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2748
+a683821ddb39aafd,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+a69e46fd2ed85b30,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2672
+a780cde7cdbc298f,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2716
+ac9662aa81f44e22,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+ae189fb030d02e54,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2664
+ae963f7955b2248b,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+b221d32f2ba6eafc,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+b43e4274f4d94b5d,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2724
+b54208ed513e14d8,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+b5a276fa64ca9883,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2724
+b719a3f767cf2708,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2672
+b81ba4b32fe123dc,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+b8be696a6b6ca880,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+b932aa004958ca82,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2716
+b95561a401877ffc,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+bae945ce12e07a23,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2664
+bb06602631cfc361,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+bb76111d4f732cec,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2716
+bbd5c4e0ffbd1378,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2724
+bc6ef7ca400b470d,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+bd54415e678a1204,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2716
+beb2be99d99aa841,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+bf82589e1b211b7a,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2716
+c0ad7470111ec2da,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2720
+c28370f5bb16fc45,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+c5dc48698ac0c4ab,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+c65f3c5e2193f245,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+c6d648867aad311f,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2672
+c7268bd22b94531a,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+ca9ac331aff9f164,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+caa727a1f8ed6e18,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2716
+caa98ee1261dea84,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2720
+cb78ca5c62c1ba14,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2716
+cc511d2a18b9d99e,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2732
+cc7467ec9ba58992,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2676
+ccd47d0355ea998d,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2676
+cf18eca1ee414e83,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+cf37f982c61a4609,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2720
+d252e26f536e5751,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2836
+d3b2caabd155835b,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+d4cc870ca8f775e5,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+d5dfb8d6d5a9d138,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2700
+d5f1cb475e3ca6b9,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+d639f1fe28be878c,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+d666c510188103f7,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2720
+d66dedb406e0765f,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+d82a0a5a22471c77,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2704
+d83187dc358323c7,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+d87385fbd65106c1,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+dc10b1128fb093c1,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+dce3d0a8721c8392,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2676
+e11db4a8022276b5,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+e2a78131a79c6f49,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2672
+e2bbb972bfbe4bd4,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2716
+e2bd1eb07a2a06d0,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2716
+e36abddaafdac65a,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+e44450df891c7505,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2668
+e49c4a392591c828,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2716
+e4e63021cb959623,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2716
+e6dc2726d5b31850,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2676
+e77db67f76905747,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2676
+e81b1de50279ca5d,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2668
+e9dd3973f953b9d7,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+e9e656f4443e43ba,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2700
+eb903aa45369fa7c,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2716
+ed0106ea365b51c8,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2796
+ed2e58dffec3d4eb,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+ee36275bf1b1cc5a,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position,SV_Position TEXCOORD,2496
+ee8224eb303a5c22,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+f014136b77408d1d,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+f07d6032922cf044,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+f084c9cf884c6edc,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+f3ce8cbe0a878df5,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2704
+f3f1e5e1b71f6a55,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2676
+f48557bcc08cc2b7,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2704
+f66bdb55e3fe59fb,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2672
+f6c9c36261ce22a2,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2816
+f7f6d3b4502fad7b,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2732
+f99bdc027b733ed9,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2732
+fada957fadee229b,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2712
+fafac503438eec0c,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+fb4f7ac5b66e2926,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2672
+fc0795ae8cc56805,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2708
+fd3f9e6540de800d,shaders.rpf,Geometry,Geometry program,Standalone geometry stage,Unsupported,0,No,SV_Position TEXCOORD,SV_Position TEXCOORD,2680
+4c5fc5c67358e92c,game_scarlett_master.exe,Pixel,Embedded pixel container,No decoded native program,Unsupported,0,No,SV_Position TEXCOORD,SV_Target,5528
+4fdce72a7391279e,game_scarlett_master.exe,Pixel,Embedded pixel container,No decoded native program,Unsupported,0,No,SV_Position TEXCOORD,SV_Target,5272
+17af85f170e66f30,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,27320
+1b0961d15e7af683,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,5176
+1de0e90736bc3069,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,1764
+32aa8384586e0f12,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,17912
+3d147e8190574516,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,1768
+430ff9c768c4e480,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,4376
+477b52e73ddeb6f2,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,26872
+47d8c225abfcb246,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,22968
+4999e8e0fa0d7f82,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,1764
+4ab82e66bf9f5019,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,1768
+528278df1274cb33,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,18360
+540c166e0daa503b,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,1764
+55c46e739fa0796a,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,1828
+6a51068f7bb4f482,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,15032
+6a6c7b7fde59134f,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,5980
+70f82b31569a52c4,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,1764
+80a0178d3a9d8d12,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,1828
+85dea520c893a3d9,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,1764
+8b437ab61d8008fe,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,42616
+8cbd7f5b9ce7530c,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,11512
+8e614708143ef917,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,18040
+8fb5e4aa9c542c3f,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,1764
+ba578b59c8c28a57,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,6416
+c99e30956be0deaf,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,1768
+df8eeb24720566e1,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,1828
+f46117391dd81461,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,9976
+f5ab5dcf95536794,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,1764
+f7fc6c984427fef3,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,9856
+fdce2a0a9fb1521a,amd_fidelityfx_upscaler_xbox.dll,Unknown,Xbox FidelityFX upscaler module,"ACCC with RTS0, no DXIL",Unsupported,0,No,,,24108
+4020190494a61497,game_scarlett_master.exe,Vertex,Embedded vertex container,No decoded native program,Unsupported,0,No,SV_VertexID,SV_Position TEXCOORD,1936

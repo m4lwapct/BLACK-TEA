@@ -1,0 +1,21 @@
+name: BLACK-TEA bug report
+description: Playback, graphics, save transfer or performance problem
+labels: ["bug"]
+body:
+  - type: textarea
+    id: steps
+    attributes:
+      label: What happened and how can we reproduce it?
+      description: Include the BLACK-TEA version, Windows version, NVIDIA GPU, VRAM, system RAM, driver and scene.
+    validations:
+      required: true
+  - type: textarea
+    id: graphics
+    attributes:
+      label: Graphics and shader cache
+      description: Include console profile, PC preset, output resolution, rendered FPS, frame generation, optional features and whether the cache was already warm.
+  - type: textarea
+    id: report
+    attributes:
+      label: Performance report or relevant log excerpt
+      description: Remove personal paths and identifiers. Never attach game files, saves, DLLs, shaders, crash dumps or caches.

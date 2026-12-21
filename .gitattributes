@@ -1,0 +1,4 @@
+# Studio checks the runtime installer byte-for-byte on Windows.
+scripts/get-runtimes.ps1 text eol=lf
+*.png binary
+*.ico binary
