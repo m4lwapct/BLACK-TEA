@@ -4,7 +4,9 @@
 
 A Windows x64 launcher and rendering fork for NVIDIA PCs. Import progress from VODKA, preview individual graphics changes and reuse compatible shader caches. You can compare render priorities without changing resolution, texture quality or DLSS.
 
-**0.7.0 RC 5 · Public preview** &nbsp; [Quick start](#start-playing) · [Migration](#moving-from-vodka) · [Build](#build-and-verify) · [Release notes](RELEASE_NOTES.md) · [Persian guide](README.fa.md)
+**[Download Setup for Windows x64](https://github.com/m4lwapct/BLACK-TEA/releases/download/v0.7.0-rc.5/BLACK-TEA-Setup-x64.exe)** · [Portable ZIP](https://github.com/m4lwapct/BLACK-TEA/releases/download/v0.7.0-rc.5/BLACK-TEA-0.7.0-rc5-Win64.zip) · [SHA-256 checksums](https://github.com/m4lwapct/BLACK-TEA/releases/download/v0.7.0-rc.5/SHA256SUMS.txt)
+
+**[0.7.0 RC 5 · Public preview](https://github.com/m4lwapct/BLACK-TEA/releases/tag/v0.7.0-rc.5)** &nbsp; [Quick start](#start-playing) · [Migration](#moving-from-vodka) · [Build](#build-and-verify) · [Release notes](RELEASE_NOTES.md) · [Persian guide](README.fa.md)
 
 ![BLACK-TEA launcher with example settings](docs/black-tea/play.png)
 
