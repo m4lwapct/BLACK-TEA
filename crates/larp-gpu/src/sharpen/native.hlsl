@@ -1,4 +1,4 @@
-// BLACK-TEA native linear HDR detail reconstruction, 8x8 CS.
+// BLACK-TEA native linear HDR detail reconstruction, 16x16 CS.
 // Use paired luminance differences so an edge contributes opposite signs
 // to the pixels on either side. Suppress isolated steps, Nyquist patterns,
 // near-black sensor noise and specular discontinuities.
@@ -11,7 +11,7 @@ cbuffer Params : register(b0) {
 Texture2D<float4> image : register(t0);
 RWTexture2D<float4> result : register(u0);
 
-groupshared float tile[14][14];
+groupshared float tile[22][22];
 static const float3 Y = float3(0.2126, 0.7152, 0.0722);
 
 float4 fetch(int2 p) {
@@ -48,7 +48,7 @@ float axis(int2 p, int2 d, float e) {
     return transfer(ll, l, e, r, rr, right) + transfer(rr, r, e, l, ll, left);
 }
 
-[numthreads(8,8,1)]
+[numthreads(16,16,1)]
 void main(uint3 tid : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID, uint index : SV_GroupIndex) {
     int2 pos = int2(tid.xy);
     int2 p = int2(lane.xy) + 3;
@@ -56,20 +56,16 @@ void main(uint3 tid : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID, uint i
     float e = dot(color.rgb, Y);
     tile[p.y][p.x] = e;
 
-    // 96 halo samples. A group never consumes a corner of the shared tile.
-    int2 origin = pos - int2(lane.xy);
-    // Each wave loads a contiguous row of the horizontal or vertical halo.
-    uint j = index & 31;
-    int side = int(j >> 3);
-    int h = int(j & 7);
-    int edge = (side & 1) != 0 ? 8 : -1;
-    int dir = (side & 1) != 0 ? 1 : -1;
-    int s0 = edge + dir * int(index >> 5);
-    int2 q = side < 2 ? int2(h,s0) : int2(s0,h);
-    tile[q.y + 3][q.x + 3] = dot(fetch(origin + q).rgb, Y);
-    if (index < 32) {
-        int s1 = edge + dir * 2;
-        q = side < 2 ? int2(h,s1) : int2(s1,h);
+    // 192 extra reads per 256 outputs instead of 96 per 64.
+    // Each group loads its four three-texel strips exactly once.
+    // Even lanes beyond the output must participate in the barrier.
+    if (index < 192) {
+        int2 origin = pos - int2(lane.xy);
+        int h = int(index & 15);
+        int side = int((index >> 4) & 3);
+        int ring = int(index >> 6);
+        int edge = (side & 1) != 0 ? 16 + ring : -1 - ring;
+        int2 q = side < 2 ? int2(h, edge) : int2(edge, h);
         tile[q.y + 3][q.x + 3] = dot(fetch(origin + q).rgb, Y);
     }
     GroupMemoryBarrierWithGroupSync();

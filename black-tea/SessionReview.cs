@@ -52,6 +52,7 @@ record SessionReview(string Name, Report? Stats, List<double> History, bool Devi
             }
             if(line.StartsWith("BLACK-TEA ") && Regex.Match(line,@"\| (Stable|Fast|Recovery|Adaptive) \| Cap ") is { Success:true } mode)
                 policy=(line.StartsWith($"BLACK-TEA {Engine.ReleaseVersion} ",StringComparison.Ordinal)
+                    || line.StartsWith("BLACK-TEA 0.8.0 ",StringComparison.Ordinal)
                     || Regex.IsMatch(line,@"^BLACK-TEA 0\.7\.0-rc\.(?:[3-9]|1\d|2\d) ")) && mode.Groups[1].Value=="Stable"
                     ?(line.EndsWith(" | Focus GIVE ME BEST")?"GIVE ME BEST":line.EndsWith(" | Focus ULTRA")?"ULTRA":line.EndsWith(" | Focus FPS")?"FPS":line.EndsWith(" | Focus Graphics")?"Graphics":line.EndsWith(" | Focus Ultra")?"Ultra":"Balanced")
                     :mode.Groups[1].Value;

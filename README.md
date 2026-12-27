@@ -4,11 +4,17 @@
 
 A Windows x64 launcher and rendering fork for NVIDIA and experimental AMD Radeon systems. Import VODKA saves, preview picture settings and reuse compatible shader caches.
 
-**BLACK-TEA 0.8.0 · [Download for Windows](https://github.com/m4lwapct/BLACK-TEA/releases/tag/v0.8.0)** · [Quick start](#start-playing) · [Migration](#moving-from-vodka) · [Build](#build-and-verify) · [Release notes](RELEASE_NOTES.md) · [Persian guide](README.fa.md)
+**BLACK-TEA 0.8.1 · [Published Windows builds](https://github.com/m4lwapct/BLACK-TEA/releases)** · [Quick start](#start-playing) · [Migration](#moving-from-vodka) · [Build](#build-and-verify) · [Release notes](RELEASE_NOTES.md) · [Persian guide](README.fa.md)
 
 ![BLACK-TEA launcher with example settings](docs/black-tea/play.png)
 
-### BLACK-TEA 0.8.0 · Interactive portrait and memory feedback
+### BLACK-TEA 0.8.1 · Native rendering and memory
+
+The renderer now releases idle texture storage sooner during resolution changes and retries old depth and motion copies after the GPU releases them. Switching upscalers leaves active resources and the selected resolution intact. Shader preparation may run again on the first launch.
+
+The Native Mesh binding path now handles more material layouts on RTX and runs on recognized Radeon RX 6000, 7000 and 9000 cards. Unsupported layouts use the general encoder. On RTX, native and scaled HDR sharpening share more input samples inside each group. On Radeon, FPS mode can use Tier 2 variable rate shading for selected opaque surfaces with FSR. Use the full-rate shortcut to compare fine detail.
+
+### Interactive portrait and memory feedback
 
 The 3D portrait slowly turns on the Launch screen. It pauses during gameplay and when the launcher is inactive. It respects the Windows animation setting. Drag the portrait or focus it and use the arrow keys. Double-click or press Home to center it. The glass rises and the skyline warms as memory pressure increases. The launcher stops polling when minimized or when the portrait is hidden.
 
@@ -24,7 +30,7 @@ Common mesh layouts now encode list offsets and constants directly. The NVIDIA c
 
 Scaled DLSS can use a verified title transparency input when the usual reactive mask is absent. The HDR filter adds limited contrast along low-contrast lines. Native DLAA retains its previous HDR shader.
 
-In FPS mode on compatible NVIDIA Tier 2 VRS hardware, one opaque program can use horizontal 2×1 shading after 64 continuous DLSS Super Resolution evaluations with at least 75% input resolution on both axes. It stays at full rate at lower inputs and while rebuilding history. Close the launcher and run `BLACK-TEA-Full-Rate.cmd` to test without material pairing.
+In FPS mode on compatible Tier 2 VRS hardware, one opaque program can use horizontal 2×1 shading after 64 continuous DLSS Super Resolution (NVIDIA) or FSR (supported Radeon) evaluations with at least 75% input resolution on both axes. It stays at full rate at lower inputs and while rebuilding history. Close the launcher and run `BLACK-TEA-Full-Rate.cmd` to test without material pairing.
 
 The game profile and title shader compiler are unchanged. Existing compatible shader caches can be reused. No cache cleanup is needed.
 
@@ -136,7 +142,7 @@ Press **F9** in the launcher to select the initial mode, screen corner, size, pa
 
 Use **System & logs** to install the verified XeSS package. Choose FSR or XeSS upscaling for motion and depth inputs. Select **XeSS** as the FG engine, choose **2x** and restart. The higher choices are ceilings only. [Intel documents one interpolated frame per rendered frame on non-Intel GPUs](https://github.com/intel/xess/blob/main/doc/xess_fg_developer_guide_english.md).
 
-The Radeon Auto setting for async compute follows the physical CPU core thresholds described by [KittyGasm](https://git.gtahub.st/QueenCatNip/KittyGasm-Mogasmic). It enables overlap at eight performance cores on hybrid systems or twelve physical cores on homogeneous systems. Manual On and Off are available. Recovery takes precedence.
+The Radeon Auto setting for async compute adapts the physical CPU core thresholds described by [KittyGasm](https://git.gtahub.st/QueenCatNip/KittyGasm-Mogasmic). Auto keeps overlap off below 8 GiB of reported VRAM. It otherwise needs eight performance cores on hybrid systems or twelve cores on uniform systems. On uniform CPUs, RX 6000 with at least 10 GiB qualifies at ten cores and RX 7000/9000 with at least 12 GiB at eight cores. Manual On and Off are available. Recovery takes precedence.
 
 **Upscaling → FSR edge control** defaults to Gentle on Radeon. The engine now provides the render scale to material samplers before the first FSR frame when available. When FSR is active, Gentle caps sharpening at 0.2 and applies up to half a mip of detail correction to eligible tiled materials at lower render resolutions. Negative existing sampler biases are left alone. Manual restores the previous behavior. Restart after changing this option. It has no effect on the game TAAU path. For a visual comparison, hold the camera still and disable frame generation first. Then compare with generation enabled to isolate interpolation artifacts.
 

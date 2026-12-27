@@ -344,7 +344,7 @@ fn early_mip_scale(selected: u64, measured: Option<f32>, fsr_edges: bool) -> Opt
 /// The title's frame reset is about to set its output and render size, the
 /// first thing it makes again: what is asked is taken from here on.
 pub fn resetting() {
-    crate::paired::history([0;4],false);
+    crate::paired::fsr_frame([0;4], false, true);
     SIZES.store(0, Relaxed);
     crate::slotfree::frame_reset();
     crate::rr::reset_guides(None);
@@ -1801,7 +1801,11 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         }
     }
     crate::drivercache::scene_started();
-    SIZES.store(pack_sizes([render[0], render[1], upscale[0], upscale[1]]), Relaxed);
+    let extent = pack_sizes([render[0], render[1], upscale[0], upscale[1]]);
+    if SIZES.load(Relaxed) != extent {
+        crate::paired::fsr_frame([0; 4], false, true);
+        SIZES.store(extent, Relaxed);
+    }
     if upscale[0] > 0 && render[0] > 0 {
         crate::mip_bias::set_scale(Some(render[0] as f32 / upscale[0] as f32));
     }

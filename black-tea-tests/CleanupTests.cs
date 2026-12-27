@@ -7,7 +7,12 @@ internal static class CleanupTests
 {
     public static void Run(string tmp, Action<bool,string> check)
     {
-        var path=Path.Combine(tmp,"synthetic-cache");
+        Verify(Path.Combine(tmp,"synthetic-cache"),check);
+        Verify(Path.Combine(tmp,"synthetic-cache-long",new string('x',124)),check);
+    }
+
+    static void Verify(string path, Action<bool,string> check)
+    {
         string Write(string relative, char name, bool shader, bool old=true, string? content=null)
         {
             var dir=Directory.CreateDirectory(Path.Combine(path,relative,"0a"));

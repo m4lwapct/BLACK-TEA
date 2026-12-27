@@ -335,7 +335,7 @@ public partial class MainWindow : Window
         ScheduleHint.Text=prefs.Schedule==2
             ?"Use a single graphics queue and validate indirect dispatches. Select Standard to restore overlap."
             :"Overlap graphics and compute where supported. Recovery is available if you experience GPU hangs.";
-        QueueSummary.Text=prefs.Schedule==2?"Single queue    /    Serial submission":(prefs.Pick("asyncCompute")=="Off" || (gpu.IsAmd && prefs.Pick("asyncCompute")!="On" && !RadeonScheduling.Auto.Value)?"Async off    /    ":"Async compute    /    ")+"Render splits off";
+        QueueSummary.Text=prefs.Schedule==2?"Single queue    /    Serial submission":(prefs.Pick("asyncCompute")=="Off" || (gpu.IsAmd && prefs.Pick("asyncCompute")!="On" && !RadeonScheduling.Auto(gpu))?"Async off    /    ":"Async compute    /    ")+"Render splits off";
         NrSizes.IsEnabled=prefs.Neural;
         NrSizes.Opacity=prefs.Neural ? 1 : 0.43;
         if(prefs.Neural) FilesInfo.Text=$"DLSS 5 model   /   {prefs.ModelSize(gpu)}     •     Output   /   {prefs.Resolution.Replace("x"," × ")}";

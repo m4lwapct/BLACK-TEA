@@ -361,9 +361,9 @@ record Report(int Samples,double Median,double? AtBudget,int Hitches,int Pipelin
                 versions[key]=current;
                 priorities[key]=alt.FocusName;
             }
-            for(int rc=29;rc>=3;rc--)
+            foreach(var (previous,rc) in Enumerable.Range(3,27).Reverse()
+                .Select(i=>("0.7.0-rc."+i,i)).Prepend(("0.8.0",30)))
             foreach(int focus in rc>=12 ? new[]{0,1,2,3,4} : rc is 6 or 7 ? new[]{0,1,2,3} : new[]{0,1,2}) {
-                string previous="0.7.0-rc."+rc;
                 bool legacy=focus==3 && rc<12;
                 var old=p.Focus(legacy?2:focus);
                 string key=ForVersion(Engine.Header(old,gpu),previous);

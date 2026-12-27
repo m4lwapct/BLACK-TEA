@@ -11508,7 +11508,7 @@ impl Host {
             self.settle(&mut submitted, WHY_SYNC);
             if let Some(keys) = crate::poolheap::reset_views() {
                 let slots = crate::descriptor::unmake_reset_views(&keys);
-                tracing::debug!(slots, "alias pool: cleared stale object views after a frame reset");
+                tracing::info!(slots, expired_keys = keys.len(), "BLACK-TEA reset retired stale alias views");
             }
         }
         let behind = late && flying();

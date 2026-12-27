@@ -1,3 +1,13 @@
+## BLACK-TEA 0.8.1 · Windows x64
+
+- **NVIDIA** · Changes to HDR sharpening reduce repeated texture reads. The Native Mesh encoder handles more material layouts, with a fallback for other layouts.
+- **Radeon preview** · Recognized RX 6000, 7000 and 9000 models can use Native Mesh. FPS mode checks hardware Tier 2 support, measured FSR dimensions and history before pairing pixels on selected opaque materials. Use the full-rate shortcut for comparison. Async Compute Auto now accounts for the board, dedicated memory and CPU topology.
+- **Shader translation** · Selected materials and compute shaders can reuse constant-buffer values. The compiler limits how long it keeps those values live on Radeon.
+- **Memory** · After a resolution change, the renderer gradually trims idle texture storage and retires stale alias views. Depth and motion copies stay alive while a submission or a frame generator still needs them.
+- **Reports** · The session review recognizes 0.8.0 for comparison. Compare rendered frames at the same resolution and focus after shader preparation.
+
+The first run can rebuild shaders. The build preserves saved settings. Radeon hardware performance and in-game FPS are still under evaluation.
+
 ## BLACK-TEA 0.8.0 · Windows x64
 
 [Download the Windows installer](https://github.com/m4lwapct/BLACK-TEA/releases/download/v0.8.0/BLACK-TEA-Setup-x64.exe) · [Telegram channel](https://t.me/blacktea_vi)

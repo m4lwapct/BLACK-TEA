@@ -97,6 +97,7 @@ pub fn mode() -> Mode {
 }
 
 const GROUP_DIM: u32 = 8;
+const NATIVE_DIM: u32 = 16;
 
 /// Whether `LARP_SHARPEN_RCAS_TILE` enables the groupshared 10x10-tile linear
 /// HDR RCAS prototype. Default is off (`false`) until benchmarked; only
@@ -810,6 +811,7 @@ pub(crate) fn record_from(
         }
         pass.dispatch(
             &host.device, l, pipeline, src, output, desc.Format, slot, &params,
+            if hdr && mode == Mode::Rcas && NATIVE_ACTIVE.load(Relaxed) { NATIVE_DIM } else { GROUP_DIM },
             #[cfg(feature = "replay")]
             None,
         );
@@ -847,6 +849,7 @@ impl Pass {
         format: DXGI_FORMAT,
         slot: u32,
         params: &Params,
+        group_dim: u32,
         #[cfg(feature = "replay")] timestamps: Option<&ID3D12QueryHeap>,
     ) {
         let cpu = |at: u32| D3D12_CPU_DESCRIPTOR_HANDLE {
@@ -884,7 +887,7 @@ impl Pass {
             if let Some(heap) = timestamps {
                 list.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
             }
-            list.Dispatch(params.width.div_ceil(GROUP_DIM), params.height.div_ceil(GROUP_DIM), 1);
+            list.Dispatch(params.width.div_ceil(group_dim), params.height.div_ceil(group_dim), 1);
             #[cfg(feature = "replay")]
             if let Some(heap) = timestamps {
                 list.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
@@ -1567,7 +1570,8 @@ mod tests {
             let hit_ref = std::env::var_os("TEA_REFERENCE_RR")
                 .map(|path| compile(&detail_tests::hit_source(&std::fs::read_to_string(path).unwrap())));
             let previous_native = std::env::var_os("TEA_PREVIOUS_NATIVE_HDR");
-            let exact = std::env::var_os("TEA_EXACT_HDR").is_some();
+            let scaled_exact = std::env::var_os("TEA_EXACT_SCALED").is_some();
+            let exact = scaled_exact || std::env::var_os("TEA_EXACT_HDR").is_some();
             let strands = std::env::var_os("TEA_STRAND_HDR").is_some();
             let shadows = strands || std::env::var_os("TEA_SHADOW_HDR").is_some();
             if exact || shadows {
@@ -1585,7 +1589,7 @@ mod tests {
             let candidate = std::env::var_os("TEA_TEST_NATIVE_HDR").map(|path| {
                 let code = if path == "embedded" {
                     assert!(!NATIVE_HDR.is_empty());
-                    if shadows { SCALED_HDR.to_vec() } else { NATIVE_HDR.to_vec() }
+                    if shadows || scaled_exact { SCALED_HDR.to_vec() } else { NATIVE_HDR.to_vec() }
                 } else {
                     std::fs::read(path).expect("native HDR test bytecode")
                 };
@@ -1781,6 +1785,11 @@ mod tests {
                 list.SetComputeRootSignature(&pass.root);
                 list.SetComputeRoot32BitConstants(0, CONSTANTS, (&raw const params).cast(), 0);
 
+                let embedded = std::env::var("TEA_TEST_NATIVE_HDR").as_deref() == Ok("embedded");
+                let dispatch = |pso: &ID3D12PipelineState| {
+                    let dim = if embedded && std::ptr::eq(pso, measured) { NATIVE_DIM } else { GROUP_DIM };
+                    list.Dispatch(c.width.div_ceil(dim), c.height.div_ceil(dim), 1);
+                };
                 if size == BENCH {
                     let heap = query.as_ref().unwrap();
                     // Alternate ABBA pairs. Discard the first 16 dispatches.
@@ -1789,7 +1798,7 @@ mod tests {
                         list.SetPipelineState(if a {pso_a} else {pso_b});
                         list.SetComputeRootDescriptorTable(1, gpu(if a {0} else {2}));
                         list.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, index*2);
-                        list.Dispatch(c.width.div_ceil(GROUP_DIM), c.height.div_ceil(GROUP_DIM), 1);
+                        dispatch(if a {pso_a} else {pso_b});
                         list.ResourceBarrier(&[crate::host::uav_barrier_for(if a {&dst_ref} else {&dst_tiled})]);
                         list.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, index*2+1);
                     }
@@ -1797,11 +1806,11 @@ mod tests {
                 } else {
                     list.SetPipelineState(pso_a);
                     list.SetComputeRootDescriptorTable(1, gpu(0));
-                    list.Dispatch(c.width.div_ceil(GROUP_DIM), c.height.div_ceil(GROUP_DIM), 1);
+                    dispatch(pso_a);
     
                     list.SetPipelineState(pso_b);
                     list.SetComputeRootDescriptorTable(1, gpu(2));
-                    list.Dispatch(c.width.div_ceil(GROUP_DIM), c.height.div_ceil(GROUP_DIM), 1);
+                    dispatch(pso_b);
     
                 }
 
@@ -1871,7 +1880,9 @@ mod tests {
                 if size == CHART && shadows {
                     if strands { detail_tests::verify_strands(ref_bytes, tiled_bytes, &src_bytes, row_pitch); } else { detail_tests::verify_fence(ref_bytes, tiled_bytes, &src_bytes, row_pitch); }
                 }
-                if size == CHART && !shadows {
+                // The native chart has a different transfer function than scaled
+                // HDR. Compare every scaled pixel to the prior scaled PSO below.
+                if size == CHART && !shadows && !scaled_exact {
                     detail_tests::verify_detail(ref_bytes, tiled_bytes, row_pitch, reference.is_some(), previous_native.is_some());
                 }
 

@@ -10,6 +10,14 @@ pub(super) static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 const SETTLE_MS: u64 = 180;
 const RESERVE_MS: u64 = 2500;
+const MIB: u64 = 1 << 20;
+static RESIZE_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+/// Reserve scratch space only while switching resolution. A 1440p full
+/// resolution layout plus SR and FG can briefly require over 2 GiB.
+pub(crate) fn resize_reserve() -> u64 {
+    if live_until(&RESIZE_UNTIL) { 2304 * MIB } else { 1792 * MIB }
+}
 
 fn waiting(deadline: u64) -> bool {
     deadline != 0 && crate::host::now_ms() < deadline
@@ -26,6 +34,7 @@ pub(super) fn edit(resize: bool) {
     let now = crate::host::now_ms();
     if resize {
         schedule(&RESET_AT, now, SETTLE_MS);
+        schedule(&RESIZE_UNTIL, now, RESERVE_MS);
     }
     schedule(&NR_AT, now, SETTLE_MS);
     schedule(&RESERVE_UNTIL, now, RESERVE_MS);
@@ -48,6 +57,7 @@ pub(super) fn resized() {
     let now = crate::host::now_ms();
     schedule(&NR_AT, now, SETTLE_MS);
     schedule(&RESERVE_UNTIL, now, RESERVE_MS);
+    schedule(&RESIZE_UNTIL, now, RESERVE_MS);
     GENERATION.fetch_add(1, Relaxed);
     crate::dlssfg::discard_idle_inputs();
 }
@@ -121,9 +131,22 @@ pub(crate) fn sample(card: Option<crate::cardmem::Figures>) {
 // Only unused cached textures count. Keep the requested mip levels and the
 // normal cap. Avoid draining a cache in one frame when a reset is pending.
 pub(crate) fn cache_limit(normal: u64, kept: u64, headroom: u64) -> u64 {
+    if resize_reserve() > 1792 * MIB {
+        return resize_limit(normal, kept, headroom);
+    }
     let shortage = (1792u64 << 20).saturating_sub(headroom);
     let goal = normal.saturating_sub(shortage).max(64 << 20);
     normal.min(goal.max(kept.saturating_sub(32 << 20)))
+}
+
+// Grow headroom from idle entries actually present. Subtracting from
+// the theoretical cache cap can leave the entire cache in place until
+// the larger render targets have already been created.
+fn resize_limit(normal: u64, kept: u64, headroom: u64) -> u64 {
+    let shortage = (2304 * MIB).saturating_sub(headroom);
+    if shortage == 0 { return normal; }
+    let step = if headroom < 1536 * MIB { 64 * MIB } else { 32 * MIB };
+    normal.min(kept.saturating_sub(shortage.min(step)).max(64 * MIB))
 }
 
 #[cfg(test)]
@@ -148,6 +171,15 @@ mod tests {
         assert_eq!(t.load(Relaxed), 280);
         schedule(&t, u64::MAX - 10, SETTLE_MS);
         assert_eq!(t.load(Relaxed), u64::MAX);
+    }
+
+    #[test]
+    fn resize_reserve_starts_before_allocation_and_never_raises_a_user_limit() {
+        assert_eq!(resize_limit(1024*MIB, 306*MIB, 1361*MIB), 242*MIB);
+        assert_eq!(resize_limit(1024*MIB, 306*MIB, 2200*MIB), 274*MIB);
+        assert_eq!(resize_limit(1024*MIB, 306*MIB, 2500*MIB), 1024*MIB);
+        assert_eq!(resize_limit(0, 40*MIB, 0), 0);
+        assert_eq!(resize_limit(512*MIB, 70*MIB, 0), 64*MIB);
     }
 
     #[test]

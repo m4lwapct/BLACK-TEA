@@ -270,6 +270,7 @@ impl Engine {
                 FORMAT,
                 0,
                 &gpu.params,
+                crate::sharpen::GROUP_DIM,
                 Some(&gpu.queries),
             );
             list.ResolveQueryData(

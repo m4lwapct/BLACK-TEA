@@ -2738,11 +2738,13 @@ impl Drop for Resource {
                 crate::host::retire(twin);
             }
         }
-        if let Backing::Address(at) = self.backing {
-            crate::poolheap::gone(std::ptr::from_ref::<Resource>(self) as usize, at as usize);
-        }
-        crate::texture::forget(std::ptr::from_ref::<Resource>(self) as usize);
-        crate::descriptor::forget(std::ptr::from_ref::<Resource>(self) as usize);
+        let object = std::ptr::from_ref::<Resource>(self) as usize;
+        let expired = if let Backing::Address(at) = self.backing {
+            crate::poolheap::gone(object, at as usize)
+        } else { None };
+        crate::texture::forget(object);
+        crate::descriptor::forget(object);
+        if let Some(keys) = expired { crate::poolheap::expired(keys); }
         crate::copyback::buffers::forget(std::ptr::from_ref::<Resource>(self) as usize);
         if self.desc.dimension == BUFFER {
             crate::shadow::unregister(

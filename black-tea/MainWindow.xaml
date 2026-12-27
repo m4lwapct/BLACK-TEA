@@ -200,7 +200,7 @@
             </Button>
             <Button x:Name="HudLink" Content="F9   Frame display" Click="Hud_Click" Foreground="#FF6965" Background="#301417" FontSize="13" Padding="5,6" ToolTip="Set startup view, position and size"/>
             <TextBlock Text="F10   Live settings" HorizontalAlignment="Center" Foreground="#C2B7BA" FontSize="12" Margin="0,7,0,10"/>
-            <TextBlock Text="VERSION    0.8.0" HorizontalAlignment="Center" Foreground="#FF9890" FontSize="11" FontWeight="SemiBold"/>
+            <TextBlock Text="VERSION    0.8.1" HorizontalAlignment="Center" Foreground="#FF9890" FontSize="11" FontWeight="SemiBold"/>
           </StackPanel>
         </Grid>
       </Border>

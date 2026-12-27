@@ -9,8 +9,8 @@ use windows::Win32::Graphics::Direct3D12::*;
 
 static BATCHES: AtomicU64 = AtomicU64::new(0);
 
-fn selected(hash: &str, focus: Focus, nvidia: bool) -> bool {
-    nvidia
+fn selected(hash: &str, focus: Focus, supported_vendor: bool) -> bool {
+    supported_vendor
         && focus == Focus::Fps
         && matches!(
             hash,
@@ -23,10 +23,13 @@ fn selected(hash: &str, focus: Focus, nvidia: bool) -> bool {
 }
 
 pub(crate) fn enabled(device: &ID3D12Device, hash: &str) -> bool {
+    static RADEON: OnceLock<bool> = OnceLock::new();
+    let radeon = larp_shader::emit::host_is_amd() && *RADEON.get_or_init(||
+        std::env::var("BLACK_TEA_RADEON_VRS").as_deref() == Ok("1"));
     if !selected(
         hash,
         crate::focus::current(),
-        larp_shader::emit::host_nvidia(),
+        larp_shader::emit::host_nvidia() || radeon,
     ) {
         return false;
     }
@@ -49,6 +52,7 @@ pub(crate) fn enabled(device: &ID3D12Device, hash: &str) -> bool {
         let supported = queried.is_ok() && tier >= D3D12_VARIABLE_SHADING_RATE_TIER_2.0;
         tracing::info!(
             tier,
+            radeon,
             supported,
             "BLACK-TEA horizontal material shading capability"
         );
@@ -150,6 +154,20 @@ fn allow_scaled(program: bool, sizes: Option<[u32; 4]>, history: u32) -> bool {
     program && history >= HISTORY && sizes.is_some_and(high_input)
 }
 
+// Only a successfully reconstructed FSR frame establishes a known input.
+// Keep unknown paths (including XeSS and title TAA) at full rate on AMD.
+static FSR_VALID: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn fsr_frame(sizes: [u32; 4], ok: bool, reset: bool) {
+    history(sizes, ok && !reset);
+    FSR_VALID.store(ok && !reset, Ordering::Relaxed);
+}
+
+#[inline]
+fn radeon_guard(backend: u32, valid: bool) -> bool {
+    backend != crate::dlss::FSR || !valid
+}
+
 static SCALED: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn scaled() -> u64 {
     SCALED.load(Ordering::Relaxed)
@@ -191,20 +209,23 @@ pub(crate) fn finish(list: &HostList) {
 pub(crate) fn draw(list: &HostList, candidate: bool, ultra_material: bool, issue: impl FnOnce()) {
     if candidate {
         let sizes = crate::dlss::dispatch_sizes();
-        let scaled_dlss = guard_dlss(crate::dlss::upscaler() == crate::dlss::DLSS, sizes);
-        if scaled_dlss && !allow_scaled(ultra_material, sizes, STABLE_SR.load(Ordering::Relaxed)) {
+        let backend = crate::dlss::upscaler();
+        let amd = larp_shader::emit::host_is_amd();
+        let unknown = amd && radeon_guard(backend, FSR_VALID.load(Ordering::Relaxed));
+        let scaled = guard_dlss(amd || backend == crate::dlss::DLSS, sizes);
+        if unknown || (scaled && !allow_scaled(ultra_material, sizes, STABLE_SR.load(Ordering::Relaxed))) {
             static FIRST_GUARD: Once = Once::new();
             FIRST_GUARD.call_once(|| {
-                tracing::info!("BLACK-TEA protecting DLSS reconstruction and non-eligible programs")
+                tracing::info!("BLACK-TEA protecting temporal reconstruction and non-eligible programs")
             });
             bump(&list.rate.guarded);
             restore(list);
         } else {
-            if scaled_dlss {
+            if scaled {
                 static FIRST_SR: Once = Once::new();
                 FIRST_SR.call_once(|| {
                     tracing::info!(
-                        "BLACK-TEA stable high-resolution DLSS material shading active (2x1, fb93)"
+                        "BLACK-TEA stable high-resolution temporal material shading active (2x1, fb93)"
                     )
                 });
                 bump(&list.rate.scaled);
@@ -228,6 +249,20 @@ pub(crate) fn draw(list: &HostList, candidate: bool, ultra_material: bool, issue
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn radeon_requires_valid_fsr_and_limits_scaled_shading() {
+        use crate::dlss::{OWN, FSR, DLSS, XESS};
+        for backend in [OWN, DLSS, XESS] {
+            assert!(radeon_guard(backend, true));
+        }
+        assert!(radeon_guard(FSR, false));
+        assert!(!radeon_guard(FSR, true));
+        assert!(guard_dlss(true, None));
+        assert!(!guard_dlss(true, Some([2560, 1440, 2560, 1440])));
+        assert!(!allow_scaled(true, Some([1706, 960, 2560, 1440]), HISTORY));
+        assert!(!allow_scaled(false, Some([1920, 1080, 2560, 1440]), HISTORY));
+        assert!(allow_scaled(true, Some([1920, 1080, 2560, 1440]), HISTORY));
+    }
     #[test]
     fn history_must_be_continuous_at_high_input_resolution() {
         let size = [1968, 1104, 2560, 1440];

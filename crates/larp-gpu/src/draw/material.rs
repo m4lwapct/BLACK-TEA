@@ -24,6 +24,7 @@ pub(crate) struct Material {
     pub(super) promoted_slots: Option<Slots>,
     data: Option<(u32, usize)>,
     compact: Option<Compact>,
+    short: Option<ShortRoots>,
 
 }
 
@@ -159,13 +160,83 @@ impl Compact {
         let offset = |slot| placed_word(placed, slot, slot)
             .unwrap_or_else(|| state.user_value(compute, slot, RootType::Table, 0));
         let mut words = [0; 20];
-        words[8] = offset(0);
-        words[9] = offset(1);
-        if self.tables == 3 { words[10] = offset(2); }
+        // The common case has contiguous table placements in parameter
+        // order. Keep the full resolver for gaps and rebinding.
+        match placed {
+            [a,b,c,..] if self.tables == 3 && (a.slot,b.slot,c.slot)==(0,1,2) => {
+                words[8] = (a.offset * 8) as u32;
+                words[9] = (b.offset * 8) as u32;
+                words[10] = (c.offset * 8) as u32;
+            }
+            [a,b,..] if self.tables == 2 && (a.slot,b.slot)==(0,1) => {
+                words[8] = (a.offset * 8) as u32;
+                words[9] = (b.offset * 8) as u32;
+            }
+            _ => {
+                words[8] = offset(0);
+                words[9] = offset(1);
+                if self.tables == 3 { words[10] = offset(2); }
+            }
+        }
         if let Some((dst, first)) = self.constant {
             words[usize::from(dst)] = state.user_value(compute, 4, RootType::Constants, u32::from(first));
         }
         words
+    }
+}
+
+// Short graphics and compute layouts carry up to three table starts,
+// followed by an optional packed shift or a pair of constants. Only the
+// instructions are cached. All table addresses and data remain per draw.
+#[derive(Debug, Clone, Copy)]
+struct ShortRoots {
+    tables: [(u8,u8,u8); 3],
+    count: u8,
+    lists: bool,
+    tail: Option<crate::bind_plan::Op>,
+}
+
+impl ShortRoots {
+    fn decode(n: usize, lists: bool, ops: &[crate::bind_plan::Op]) -> Option<Self> {
+        use crate::bind_plan::Op;
+        if !(1..=32).contains(&n) { return None; }
+        let (tables, tail) = match ops.split_last()? {
+            (&op @ Op::Shifts{dst}, rest) if usize::from(dst) < n => (rest, Some(op)),
+            (&op @ Op::Copy{dst, count:1..=2, ..}, rest)
+                if usize::from(dst)+2 <= n => (rest, Some(op)),
+            _ => (ops, None),
+        };
+        if !(1..=3).contains(&tables.len()) { return None; }
+        let mut out = Self {tables:[(0,0,0);3], count:tables.len() as u8, lists, tail};
+        for (i,&op) in tables.iter().enumerate() {
+            let Op::Table{dst,slot,hint} = op else { return None };
+            if usize::from(dst) >= n { return None; }
+            out.tables[i]=(dst,slot,hint);
+        }
+        Some(out)
+    }
+
+    #[inline]
+    fn words(&self,state:&State,compute:bool,shifts:u32) -> [u32;32] {
+        use crate::bind_plan::{Op,copy_words};
+        let placed=if self.lists { state.scratch.tables.as_deref() } else { None };
+        let mut out=[0;32];
+        for &(dst,slot,hint) in &self.tables[..usize::from(self.count)] {
+            out[dst as usize]=placed.and_then(|p| placed_word(&p.starts,slot,hint))
+                .unwrap_or_else(||state.user_value(compute,slot,RootType::Table,0));
+        }
+        match self.tail {
+            Some(Op::Shifts{dst})=>out[dst as usize]=shifts,
+            Some(Op::Copy{dst,slot,first,count})=>{
+                let words=&mut out[dst as usize..][..count as usize];
+                match state.roots_ref(compute).get(slot as usize) {
+                    Some(Root::Constants(c))=>copy_words(words,c,first),
+                    _=>words[0]=state.user_value(compute,slot,RootType::Constants,first),
+                }
+            }
+            _=>{}
+        }
+        out
     }
 }
 
@@ -203,10 +274,14 @@ fn lower_stage(s: &Stage) -> Option<Material> {
         || s.promoted_bundle.is_some()
         || !s.promoted_table_uavs.is_empty()
         || s.promoted_uav_bundle.is_some();
+    let compact = data.and_then(|(_, n)| Compact::decode(n, plan.lists, plan.program.as_deref()?));
+    let short = if compact.is_none() {
+        data.and_then(|(_, n)| ShortRoots::decode(n, plan.lists, plan.program.as_deref()?))
+    } else { None };
     Some(Material {
         views,
         data,
-        compact: data.and_then(|(_, n)| Compact::decode(n, plan.lists, plan.program.as_deref()?)),
+        compact, short,
         writes: s.translated().stores,
         promoted_views,
         promoted_slots: promoted_slots(s),
@@ -278,6 +353,10 @@ impl State {
                 let words = layout.words(self, compute);
                 // SAFETY: decode only accepts the original 16 and 20 word layouts.
                 unsafe { self.sent.constants(list, compute, param, &words[..n]) };
+            } else if let Some(layout) = &m.short {
+                let words = layout.words(self, compute, shifts);
+                // SAFETY: ShortRoots checked the original parameter length and all writes.
+                unsafe { self.sent.constants(list, compute, param, &words[..n]) };
             } else {
                 let mut values = [0u32; 64];
                 let out = &mut values[..n];
@@ -341,6 +420,32 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn short_roots_match_general_encoding_after_changes_in_order_and_constants() {
+        use crate::bind_plan::Op::*;
+        let a=Table{dst:4,slot:0,hint:0};
+        let b=Table{dst:5,slot:1,hint:1};
+        let mut state=Box::<State>::default();
+        for compute in [true,false] {
+            for bias in [12u64,98] {
+                state.set_constants(compute,4,&[bias as u32,42],0);
+                let tables=state.scratch.tables.get_or_insert_with(Default::default);
+                tables.starts.clear();
+                for slot in [1,0] {
+                    tables.starts.push(Placed{slot,source:super::super::Source::Own(0),len:1,
+                        chunk:0,offset:bias+u64::from(slot)});
+                }
+                for ops in [[a,b,Shifts{dst:7}],[a,b,Copy{dst:10,slot:4,first:0,count:2}]] {
+                    let mut expected = [0;16];
+                    assert!(state.planned_words(&ops,&mut expected,compute,true,456,None));
+                    let layout=ShortRoots::decode(16,true,&ops).unwrap();
+                    assert_eq!(&layout.words(&state,compute,456)[..16],&expected);
+                }
+            }
+        }
+        assert!(ShortRoots::decode(16,true,&[a,Bias{dst:9,slot:4}]).is_none());
+        assert!(ShortRoots::decode(7,false,&[a,Shifts{dst:7}]).is_none());
+    }
     #[test]
     fn native_mesh_compact_requires_exact_tables_and_bounded_constants() {
         use crate::bind_plan::Op::*;

@@ -347,6 +347,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
     let title = unsafe { desc.cast::<DispatchUpscale>().read_unaligned() };
     let mut code = ffx::ERROR;
     let mut ran = false;
+    let mut history_reset = true;
     crate::list::with_state(title_list, |list, state| {
         ran = true;
         // A refused context can still receive dispatches. Resolve the list
@@ -372,8 +373,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             |i| !named[i].is_null() && crate::resource::host_side(named[i]).is_some(),
             |i, from, to| crate::barriers::title_transition(list, named[i] as usize, u32::MAX, from, to),
             |host, stated| {
-                let missing: Vec<usize> = REQUIRED.into_iter().chain([OUTPUT]).filter(|&i| host[i].is_none()).collect();
-                if missing.is_empty() {
+                if REQUIRED.into_iter().chain([OUTPUT]).all(|i| host[i].is_some()) {
                     let mut d = title;
                     d.header.next = std::ptr::null_mut();
                     crate::paired::restore(list);
@@ -408,6 +408,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
                     SKIPPED.fetch_add(1, Relaxed);
                     static SAID: AtomicBool = AtomicBool::new(false);
                     if !SAID.swap(true, Relaxed) {
+                        let missing: Vec<usize> = REQUIRED.into_iter().chain([OUTPUT]).filter(|&i| host[i].is_none()).collect();
                         tracing::warn!(
                             missing = ?missing,
                             "FSR: a dispatch recorded nothing; a resource the title named (by its place: colour 0, depth 1, \
@@ -431,6 +432,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             once_failed("dispatching", result);
             return;
         }
+        history_reset = reset;
         EVALUATED.fetch_add(1, Relaxed);
         code = ffx::OK;
         // The frame's depth, motion vectors and camera, for the frame
@@ -461,6 +463,10 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
         crate::dlssfg::missed_upscale(None);
         SKIPPED.fetch_add(1, Relaxed);
     }
+    crate::paired::fsr_frame(
+        [title.render[0], title.render[1], title.upscale[0], title.upscale[1]],
+        code == ffx::OK, history_reset,
+    );
     code
 }
 

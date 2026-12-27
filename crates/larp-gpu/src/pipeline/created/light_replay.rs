@@ -203,3 +203,35 @@ fn replay_exact_pipeline_keys_on_hardware() {
     }
     assert!(keys.is_empty(), "pipeline keys missing {keys:?}");
 }
+
+// Run each family in its own test process. Exercise translation only, without
+// creating adapter-specific PSOs or saving results to the user's cache.
+#[test]
+#[ignore = "Needs a local pipeline capture and a dedicated translator process"]
+fn radeon_capture_translation() {
+    use larp_shader::emit;
+    let dir = std::path::PathBuf::from(std::env::var_os("TEA_CAPTURE").expect("TEA_CAPTURE"));
+    let input = std::env::var("TEA_TRAFFIC_HASHES").expect("TEA_TRAFFIC_HASHES");
+    let family = std::env::var("TEA_RDNA").expect("TEA_RDNA");
+    assert!(matches!(family.as_str(), "2" | "3"));
+    let targets: HashSet<_> = input.split(',').collect();
+    emit::set_host_nvidia(false);
+    emit::set_host_amd(true);
+    emit::set_host_rdna2(family == "2");
+    emit::set_host_max_wave(64);
+    crate::shader_replace::open().unwrap();
+    let (list, _) = parse(&std::fs::read(dir.join(FILE)).unwrap());
+    let mut store = parse_shaders(BufReader::new(std::fs::File::open(dir.join(SHADERS_FILE)).unwrap()), None).unwrap().0;
+    let mut seen = HashSet::new();
+    let mut replaced = 0;
+    for item in list {
+        for (stage, hash) in &item.shaders {
+            if !targets.contains(hash.as_str()) || !seen.insert(hash.clone()) { continue; }
+            let shader = store.get_mut(hash).unwrap().resolve(stage);
+            let translated = shader.translated().unwrap_or_else(|| panic!("translation failed: {hash}"));
+            replaced += usize::from(translated.replaced);
+        }
+    }
+    assert_eq!(seen.len(), targets.len());
+    println!("RDNA{family} translator checked {} shaders including {replaced} replacements", seen.len());
+}

@@ -143,6 +143,9 @@ struct Layout {
 struct State {
     /// By address.
     members: BTreeMap<usize, Member>,
+    // Distinct objects can reuse an address before the previous Release.
+    // Keep the placement only, never a resource or a reference to its heap.
+    displaced: HashMap<usize, u64>,
     layouts: Vec<Layout>,
     /// Reservations (with their placement) no heap could be made for: not
     /// tried again.
@@ -232,31 +235,55 @@ pub(crate) fn member(object: usize, address: usize, end: usize, desc: D3D12_RESO
         return;
     }
     let placement = crate::regions::pool_placements();
-    state().get_or_insert_with(State::default).members.insert(address, Member { object, placement, end, desc, casts });
+    let mut guard = state();
+    let s = guard.get_or_insert_with(State::default);
+    if let Some(old) = s.members.insert(address, Member { object, placement, end, desc, casts })
+        && old.object != object
+    {
+        s.displaced.insert(old.object, old.placement);
+    }
 }
 
-/// `object` at `address` ended.
-pub(crate) fn gone(object: usize, address: usize) {
-    let mut g = state();
-    let Some(s) = g.as_mut() else { return };
-    let Some(member) = s.members.get(&address).filter(|m| m.object == object) else { return };
-    let placement = member.placement;
-    s.members.remove(&address);
-    let matches = |l: &Layout| l.placement == placement && l.places.contains_key(&address);
+impl State {
+    fn end_member(&mut self, object: usize, address: usize) -> Option<u64> {
+        if self.members.get(&address).is_some_and(|m| m.object == object) {
+            return self.members.remove(&address).map(|m| m.placement);
+        }
+        self.displaced.remove(&object)
+    }
+
+    fn expire(&mut self, placement: u64, address: usize, keys: Vec<u64>, current: u64, frame: u64) {
+        if keys.is_empty() { return; }
+        if placement < current {
+            // The old layout can disappear between Resource::drop and forget.
+            // Apply the same recording grace and GPU completion checks here.
+            self.reset.keys.extend(keys);
+            self.reset.after = self.reset.after.max(frame.saturating_add(3));
+        } else if let Some(layout) = self.layouts.iter_mut()
+            .find(|l| l.placement == placement && l.places.contains_key(&address))
+        {
+            layout.released.extend(keys);
+        }
+    }
+}
+
+pub(crate) struct ExpiredViews(u64, usize, Vec<u64>);
+
+/// Capture object identity before descriptor invalidation. Do not nest the
+/// pool and descriptor locks, even on a late Release after a resolution change.
+pub(crate) fn gone(object: usize, address: usize) -> Option<ExpiredViews> {
+    let placement = state().as_mut()?.end_member(object, address)?;
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !s.layouts.iter().any(matches) || !*ON.get_or_init(|| crate::enabled_by_default("LARP_ALIAS_LET_GO")) {
-        return;
-    }
-    // Resource::drop calls us just before descriptor::forget invalidates
-    // the object's views. Never take the view table lock under STATE.
-    drop(g);
+    if !*ON.get_or_init(|| crate::enabled_by_default("LARP_ALIAS_LET_GO")) { return None; }
     let keys = crate::descriptor::pool_view_keys(object);
-    if !keys.is_empty()
-        && let Some(s) = state().as_mut()
-        && let Some(layout) = s.layouts.iter_mut().find(|l| matches(l))
-    {
-        layout.released.extend(keys);
-    }
+    (!keys.is_empty()).then_some(ExpiredViews(placement, address, keys))
+}
+
+pub(crate) fn expired(ExpiredViews(placement, address, keys): ExpiredViews) {
+    let mut guard = state();
+    let Some(s) = guard.as_mut() else { return };
+    s.expire(placement, address, keys, crate::regions::pool_placements(), crate::frame::current());
+    RESET_AFTER.store(s.reset.after, Release);
 }
 
 /// Where the host copy of the texture at `address`, of host description
@@ -1410,6 +1437,23 @@ mod reset_tests {
             places: HashMap::new(),
             released: vec![key],
         }
+    }
+
+    #[test]
+    fn delayed_release_after_address_reuse_never_erases_new_placement() {
+        let mut s = State::default();
+        s.members.insert(42, Member { object: 2, placement: 4, end: 100,
+            desc: Default::default(), casts: Box::new([]) });
+        s.displaced.insert(1, 3);
+        assert_eq!(s.end_member(1, 42), Some(3));
+        assert_eq!(s.end_member(1, 42), None);
+        assert_eq!(s.members[&42].object, 2);
+        s.expire(3, 42, vec![77,77], 4, 100);
+        assert!(s.reset.take(102, (5,5)).is_none());
+        assert!(s.reset.take(103, (6,5)).is_none());
+        assert_eq!(s.reset.take(104, (6,6)), Some(HashSet::from([77])));
+        s.expire(4, 42, vec![19], 4, 105);
+        assert!(s.reset.keys.is_empty());
     }
 
     #[test]

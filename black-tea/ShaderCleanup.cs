@@ -152,7 +152,16 @@ internal static class ShaderCleanup
             string parent = Path.GetDirectoryName(item.Bucket)!;
             if (item.Shader ? Path.GetFileName(parent) != "shaders" :
                 !Blobs.IsMatch(Path.GetFileName(parent)) || Path.GetFileName(Path.GetDirectoryName(parent)) != "pipelines") return false;
-            using var h = CreateFileW(path, 0x80010000, 0, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
+            // Windows pipeline buckets can reach MAX_PATH even under an ordinary
+            // profile. Use extended syntax only for canonical local drive paths.
+            string openPath = path;
+            if (path.Length >= 260)
+            {
+                if (!char.IsAsciiLetter(path[0]) || path[1] != ':' || path[2] != '\\' ||
+                    !Path.IsPathFullyQualified(path) || Path.GetFullPath(path) != path) return false;
+                openPath = @"\\?\" + path;
+            }
+            using var h = CreateFileW(openPath, 0x80010000, 0, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
             if (h.IsInvalid || !GetFileInformationByHandle(h, out var info) || !Regular(info.Attributes) || info.Links != 1 ||
                 (((long)info.SizeHigh << 32) | info.SizeLow) != item.Bytes ||
                 (((long)info.WriteHigh << 32) | info.WriteLow) != item.Written.ToFileTimeUtc()) return false;

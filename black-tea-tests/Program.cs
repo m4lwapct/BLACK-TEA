@@ -435,30 +435,30 @@ class Tests
             Check(Report.Summary(tmp,demo,card).Contains("shared PSOs loaded 24") && !Report.Summary(tmp,demo with { Size=2 },card).Contains("FPS"),
                 "matched resolution only");
             Check(PcPresets.Recent(tmp,card)?.AtBudget==50 && PcPresets.Recent(tmp,desktop.Gpu)==null,"session adapter isolation");
-            File.WriteAllLines(Path.Combine(tmp,"rc1-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace("0.8.0 |","0.7.0-rc.1 |") }.Concat(example));
-            File.WriteAllLines(Path.Combine(tmp,"old-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace("0.8.0 |","0.5 |") }.Concat(example));
-            File.WriteAllLines(Path.Combine(tmp,"previous-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace("0.8.0 |","0.5.1 |") }.Concat(example));
-            File.WriteAllLines(Path.Combine(tmp,"stable60-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace("0.8.0 |","0.6.0 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"rc1-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace("0.8.1 |","0.7.0-rc.1 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"old-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace("0.8.1 |","0.5 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"previous-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace("0.8.1 |","0.5.1 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"stable60-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace("0.8.1 |","0.6.0 |") }.Concat(example));
             foreach(int focus in new[]{0,2})
                 File.WriteAllLines(Path.Combine(tmp,$"priority{focus}-play-0.log"),new[]{ Engine.Header(demo with {Mode=0,RenderFocus=focus},card) }.Concat(example));
             var syncOn=demo.SetOption("vsync","On") with {NoTearing=false};
             Check(Engine.Header(syncOn,card).Contains("PreventTearing False | VSync True") &&
                 Engine.StartInfo(syncOn,card,false,tmp).Environment["LARP_VSYNC"]=="1","distinguish VSync from tearing");
-            var oldSync=Engine.Header(demo with {Mode=0},card).Replace("0.8.0 |","0.7.0-rc.14 |")
+            var oldSync=Engine.Header(demo with {Mode=0},card).Replace("0.8.1 |","0.7.0-rc.14 |")
                 .Replace(" | PreventTearing False | VSync False"," | Sync False");
             File.WriteAllLines(Path.Combine(tmp,"rc14-play-0.log"),new[]{oldSync}.Concat(example));
-            var priorHeader=Engine.Header(demo with {Mode=0,RenderFocus=0},card).Replace("0.8.0 |","0.7.0-rc.29 |");
+            var priorHeader=Engine.Header(demo with {Mode=0,RenderFocus=0},card).Replace("0.8.1 |","0.7.0-rc.29 |");
             File.WriteAllLines(Path.Combine(tmp,"rc29-play-0.log"),new[]{priorHeader}.Concat(example));
             var comparison=Report.Summary(tmp,demo,card);
-            Check(comparison.Contains("0.7.0-rc.29   /   FPS"),"v0.8.0 keeps RC29 sessions in the comparison");
+            Check(comparison.Contains("0.7.0-rc.29   /   FPS"),"v0.8.1 keeps RC29 sessions in the comparison");
             Check(comparison.Contains("0.7.0-rc.14   /"),"read previous no-tearing label");
-            Check(comparison.Contains("0.8.0   /   Graphics") && comparison.Contains("0.8.0   /   FPS") &&
-                comparison.Contains("0.8.0   /   Balanced"),"show all priorities without merging their frame rates");
+            Check(comparison.Contains("0.8.1   /   Graphics") && comparison.Contains("0.8.1   /   FPS") &&
+                comparison.Contains("0.8.1   /   Balanced"),"show all priorities without merging their frame rates");
             var heavySample=System.Text.RegularExpressions.Regex.Replace(interval,@"over \d+ frames:", "over 100 frames:");
             var pairTest=Report.Parse(new[]{"frame preparation: frames=90 over_40ms=89",heavySample,"22 fps, 45.4 ms/frame () 5100 draws/frame",
                 "frame preparation: frames=100 over_40ms=3",heavySample,"32 fps, 31.2 ms/frame () 5500 draws/frame"}.Concat(example));
             Check(pairTest is {HeavyWindows:1, HeavySlow:3, HeavyFps:32},"pair high draw counts with matching interval lengths only");
-            Check(comparison.Contains("0.7.0-rc.1   /") && comparison.Contains("0.8.0   /") && comparison.Contains("0.5.0   /") && comparison.Contains("0.5.1   /") && comparison.Contains("List stalls 1"),"A/B report matches old settings and separates releases");
+            Check(comparison.Contains("0.7.0-rc.1   /") && comparison.Contains("0.8.1   /") && comparison.Contains("0.5.0   /") && comparison.Contains("0.5.1   /") && comparison.Contains("List stalls 1"),"A/B report matches old settings and separates releases");
             var directTest=Report.Parse(new[]{
                 "frame preparation: frames=123 over_40ms=35 heavy_frames=60 heavy_us=3000000 heavy_40=30 heavy_65=2",
                 "frame preparation: frames=90 over_40ms=15 heavy_frames=40 heavy_us=1000000 heavy_40=10 heavy_65=1",
@@ -466,9 +466,9 @@ class Tests
             }.Concat(example));
             Check(directTest is {ExactFrames:100,HeavyFps:25,HeavySlow:40,SevereFrames:3,HeavyWindows:2},
                 "weight exact high-draw frames by elapsed time and reject invalid counts");
-            File.WriteAllLines(Path.Combine(tmp,"rc3-play-0.log"),new[]{ Engine.Header(demo with {Mode=0,RenderFocus=2},card).Replace("0.8.0 |","0.7.0-rc.3 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"rc3-play-0.log"),new[]{ Engine.Header(demo with {Mode=0,RenderFocus=2},card).Replace("0.8.1 |","0.7.0-rc.3 |") }.Concat(example));
             Check(Report.Summary(tmp,demo,card).Contains("rc.3   /   Graphics"),"preserve RC3 render priority history");
-            var rc4=Engine.Header(demo with {Mode=0,RenderFocus=0},card).Replace("0.8.0 |","0.7.0-rc.4 |");
+            var rc4=Engine.Header(demo with {Mode=0,RenderFocus=0},card).Replace("0.8.1 |","0.7.0-rc.4 |");
             File.WriteAllLines(Path.Combine(tmp,"rc4-play-0.log"),new[]{rc4}.Concat(example));
             File.WriteAllLines(Path.Combine(tmp,"rc4z-play-0.log"),new[]{rc4,"settings       menu: neural_rendering on -> off"}.Concat(example));
             var cleanAndEdited=Report.Summary(tmp,demo,card);
@@ -477,7 +477,7 @@ class Tests
             using(var locked=new FileStream(Path.Combine(tmp,"zzz-play-0.log"),FileMode.Create,FileAccess.Write,FileShare.None))
                 Check(Report.Summary(tmp,demo,card)==cleanAndEdited,"a locked session does not block the rest of the report");
             var log6=Path.Combine(tmp,"rc6-play-0.log");
-            File.WriteAllLines(log6,new[]{ Engine.Header(demo with {Mode=0,RenderFocus=2},card).Replace("0.8.0 |","0.7.0-rc.6 |").Replace("Focus Graphics","Focus Ultra"),
+            File.WriteAllLines(log6,new[]{ Engine.Header(demo with {Mode=0,RenderFocus=2},card).Replace("0.8.1 |","0.7.0-rc.6 |").Replace("Focus Graphics","Focus Ultra"),
                 "generic.cpp:744[manageVRAM] Allocated 12161.66MB which is more than allowed by the VRAM budget 10928.93MB",
                 "streaming pressure: far streamed textures thinned to level 4 of 4 level=4 pool_mb=4115"}.Concat(example));
             var pressureReview=SessionReview.Read(log6);
@@ -486,7 +486,7 @@ class Tests
             Check(Report.Parse(example.Concat(new[]{"card memory summary ultra_samplers=31 secondary_bias_samplers=11"})) is {Filtered:31,Secondary:11},
                 "actual sampler changes appear in diagnostic records");
             var log5=Path.Combine(tmp,"rc5-play-0.log");
-            File.WriteAllLines(log5,new[]{Engine.Header(demo with {Mode=0,RenderFocus=2},card).Replace("0.8.0 |","0.7.0-rc.5 |"),"host GPU failure"}.Concat(example));
+            File.WriteAllLines(log5,new[]{Engine.Header(demo with {Mode=0,RenderFocus=2},card).Replace("0.8.1 |","0.7.0-rc.5 |"),"host GPU failure"}.Concat(example));
             Check(Report.Summary(tmp,demo,card).Contains("INTERRUPTED") && SessionReview.Read(log5).Policy=="Graphics",
                 "separate interrupted runs and retain RC5 priority");
             var rx=Gpu.Parse("TEA_GPU\t1002\t16384\tdxr11\tAMD Radeon RX 9070 XT")!;
@@ -576,7 +576,17 @@ class Tests
                 Check(!Engine.StartInfo(demo.Focus(0),card,false,tmp).Environment.ContainsKey("BLACK_TEA_FULL_RATE"),
                     "ignore disabled full-rate override");
             } finally { Environment.SetEnvironmentVariable("BLACK_TEA_FULL_RATE",priorFullRate); }
-            foreach(var board in new[]{card,rx})
+            var rx7=Gpu.Parse("TEA_GPU\t1002\t12288\tdxr11\tAMD Radeon RX 7700 XT")!;
+            var rx5=Gpu.Parse("TEA_GPU\t1002\t8192\tdxr10\tAMD Radeon RX 5700 XT")!;
+            Check(rx7.RadeonFamily==7 && rx.RadeonFamily==9 && rx6.RadeonFamily==6 &&
+                !rx5.NativeRadeon && !card.NativeRadeon,"native Radeon adapter selection");
+            Check(RadeonScheduling.UseOverlap(rx7,8,false) && RadeonScheduling.UseOverlap(rx,8,false)
+                && !RadeonScheduling.UseOverlap(rx6,8,false) && !RadeonScheduling.UseOverlap(rx7,6,false)
+                && !RadeonScheduling.UseOverlap(rx6 with {MiB=4096},12,false)
+                && RadeonScheduling.UseOverlap(rx6 with {MiB=12288},10,false),"Radeon overlap headroom");
+            Check(Engine.StartInfo(fsr.SetOption("asyncCompute","Off"),rx,false,tmp).Environment["LARP_ASYNC_COMPUTE"]=="0",
+                "Radeon manual scheduling wins over automatic overlap");
+            foreach(var board in new[]{card,rx,rx6,rx7,rx5})
             foreach(int priority in Enumerable.Range(0,5)) {
                 var policy=demo.Focus(priority) with {Schedule=0};
                 var normal=Engine.StartInfo(policy,board,false,tmp).Environment;
@@ -584,12 +594,15 @@ class Tests
                 var planPrep=Engine.StartInfo(policy,board,true,tmp).Environment;
                 const string key="BLACK_TEA_BIND_PLAN";
                 foreach (var nativeOption in new[]{"BLACK_TEA_NATIVE_HDR","BLACK_TEA_NATIVE_MESH"}) {
-                    Check(normal.ContainsKey(nativeOption)==board.IsRtx &&
+                    Check(normal.ContainsKey(nativeOption)==(board.IsRtx || board.NativeRadeon && nativeOption=="BLACK_TEA_NATIVE_MESH") &&
                         (!normal.ContainsKey(nativeOption) || normal[nativeOption]=="1") &&
                         !recovery.ContainsKey(nativeOption) && !planPrep.ContainsKey(nativeOption),
                         "native graphics scope "+nativeOption+" "+board.Name+" "+priority);
                 }
-                Check(normal.ContainsKey(key)==(board.IsRtx || priority is 0 or 4) &&
+                const string vrs="BLACK_TEA_RADEON_VRS";
+                Check(normal.ContainsKey(vrs)==(board.NativeRadeon && priority==0 && !normal.ContainsKey("BLACK_TEA_FULL_RATE"))
+                    && !planPrep.ContainsKey(vrs) && !recovery.ContainsKey(vrs),"Radeon VRS scope "+board.Name+" "+priority);
+                Check(normal.ContainsKey(key)==(board.IsRtx || board.NativeRadeon || priority is 0 or 4) &&
                     (!normal.ContainsKey(key) || normal[key]=="1") &&
                     !recovery.ContainsKey(key) && !planPrep.ContainsKey(key) &&
                     normal["LARP_RESOLUTION"]==policy.Resolution,
@@ -618,8 +631,8 @@ class Tests
             Check(Report.CompareTrial(detailed) is {} delta && delta.Contains("+14") && delta.Contains("-14") &&
                 Report.CompareTrial(trial)==null && Report.CompareTrial(detailed.Replace("23.01","0.00"))==null &&
                 SessionReview.Read(logPath).Policy=="Adaptive","trial comparison, legacy logs and invalid times");
-            File.WriteAllLines(Path.Combine(tmp,"adaptive62-play-0.log"),new[]{ Engine.Header(adaptive,card).Replace("0.8.0 |","0.6.2 |") }.Concat(example));
-            File.WriteAllLines(Path.Combine(tmp,"oldadaptive-play-0.log"),new[]{ Engine.Header(adaptive,card).Replace("0.8.0 |","0.6.1 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"adaptive62-play-0.log"),new[]{ Engine.Header(adaptive,card).Replace("0.8.1 |","0.6.2 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"oldadaptive-play-0.log"),new[]{ Engine.Header(adaptive,card).Replace("0.8.1 |","0.6.1 |") }.Concat(example));
             var edits=new[]{detailed,"BLACK-TEA adaptive restarting after graphics edit",
                 "hitch: frame interval exceeded threshold graphics_edit=true dt_ms=72.1",
                 "hitch: frame interval exceeded threshold graphics_edit=false dt_ms=98.7",
@@ -628,7 +641,7 @@ class Tests
             Check(Report.Parse(example.Concat(edits)) is {EditPeakMiB:9200,EditExcessMiB:12,EditHitches:1,WorstEditMs:72.1,TrialComparison:null} &&
                 Report.Parse(example)!.EditSummary==null,"graphics edits use their own memory and hitch samples and invalidate stale trials");
             var ab=Report.Summary(tmp,adaptive,card);
-            Check(ab.Contains("0.6.2 Adaptive") && ab.Contains("0.6.1 Adaptive") && ab.Contains("0.6.0 Stable") && ab.Contains("0.8.0 Adaptive") && ab.Contains("0.8.0 Stable") && ab.Contains("0.5.1   /") && ab.Contains("26.42 / 26.11 / 23.01") &&
+            Check(ab.Contains("0.6.2 Adaptive") && ab.Contains("0.6.1 Adaptive") && ab.Contains("0.6.0 Stable") && ab.Contains("0.8.1 Adaptive") && ab.Contains("0.8.1 Stable") && ab.Contains("0.5.1   /") && ab.Contains("26.42 / 26.11 / 23.01") &&
                 SessionReview.Read(logPath).Detail().Contains("selected Hybrid") && Report.AdaptiveResult("BLACK-TEA adaptive winner=Serial fallback=unstable_load")!.Contains("unstable") &&
                 Report.AdaptiveResult("BLACK-TEA adaptive winner=unknown")==null,"adaptive diagnostics and matching Stable sessions");
             if(args.Contains("--local-test"))

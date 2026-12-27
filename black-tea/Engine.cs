@@ -206,7 +206,7 @@ record RuntimeFiles(string Dlss,string Streamline,string? Mfg,Dictionary<string,
 
 static class Engine
 {
-    internal const string ReleaseVersion="0.8.0";
+    internal const string ReleaseVersion="0.8.1";
     public static string Bin => AppContext.BaseDirectory;
     public static string Core => Path.Combine(Bin,"black-tea-core.exe");
     public static bool Running => new[]{"vodka","black-tea-core","larp"}.Any(n =>
@@ -450,7 +450,7 @@ static class Engine
         if(p.EdgeControl(gpu) && !shaders)env["BLACK_TEA_FSR_EDGES"]="1";
         // Keep GPU overlap on Stable, serialize lighting and phase 11 on
         // the CPU. Recovery additionally removes auxiliary queue overlap.
-        env["LARP_ASYNC_COMPUTE"]=p.Schedule==2 || (gpu.IsAmd && p.Pick("asyncCompute")!="On" && !RadeonScheduling.Auto.Value) ? "0" : "1";
+        env["LARP_ASYNC_COMPUTE"]=p.Schedule==2 || (gpu.IsAmd && p.Pick("asyncCompute")!="On" && !RadeonScheduling.Auto(gpu)) ? "0" : "1";
         if(p.Schedule==3 && !shaders)
         {
             // Adaptive starts serial. Only the core can open a split per wave.
@@ -504,14 +504,18 @@ static class Engine
         env.Remove("BLACK_TEA_BIND_PLAN");
         env.Remove("BLACK_TEA_NATIVE_MESH");
         env.Remove("BLACK_TEA_NATIVE_HDR");
+        env.Remove("BLACK_TEA_RADEON_VRS");
         if(!shaders) {
             env["BLACK_TEA_FOCUS"]=p.FocusName;
             if(p.FocusName=="FPS" && Environment.GetEnvironmentVariable("BLACK_TEA_FULL_RATE")=="1")
                 env["BLACK_TEA_FULL_RATE"]="1";
-            if(p.Schedule!=2 && (gpu.IsRtx || p.FocusIndex is 0 or 4))env["BLACK_TEA_BIND_PLAN"]="1";
+            bool nativeMesh=p.Schedule!=2 && (gpu.IsRtx || gpu.NativeRadeon);
+            if(nativeMesh || (p.Schedule!=2 && p.FocusIndex is 0 or 4))env["BLACK_TEA_BIND_PLAN"]="1";
+            if(nativeMesh)env["BLACK_TEA_NATIVE_MESH"]="1";
+            if(nativeMesh && gpu.NativeRadeon && p.FocusIndex==0 && !env.ContainsKey("BLACK_TEA_FULL_RATE"))
+                env["BLACK_TEA_RADEON_VRS"]="1";
             if(p.Best && p.Schedule!=2)env["BLACK_TEA_VRAM"]="best";
             if(gpu.IsRtx && p.Schedule!=2) {
-                env["BLACK_TEA_NATIVE_MESH"]="1";
                 env["BLACK_TEA_NATIVE_HDR"]="1";
                 env["LARP_SHARPEN_RCAS_TILE"]="1";
             }

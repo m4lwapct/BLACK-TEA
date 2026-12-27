@@ -881,8 +881,8 @@ pub(crate) fn trim_idle_card_spare() {
     let Some(f) = crate::cardmem::figures() else { return };
     let compact = crate::cardmem::tea_compact(f.budget);
     let transition = crate::dlss::transition::reserving()
-        && f.budget != 0 && f.budget.saturating_sub(f.used) < 1792 << 20;
-    let Some(idle_ms) = (if transition { Some(100) } else {
+        && f.budget != 0 && f.budget.saturating_sub(f.used) < crate::dlss::transition::resize_reserve();
+    let Some(idle_ms) = (if transition { Some(0) } else {
         idle_limit(f, crate::cardmem::tight_budget(), compact)
     }) else { return };
     let now = crate::host::now_ms();

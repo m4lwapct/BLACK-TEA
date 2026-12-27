@@ -11970,13 +11970,20 @@ impl Module {
     /// SSA handles, typed constant rows and component indices. Do not
     /// hoist a load into an arm that did not previously execute it.
     fn share_nearby_constant_lanes(&mut self) {
-        if self.blocks.is_empty()
-            || !matches!(crate::emit::by_hash::current_hash(),
-                0x915e_d81e_a580_a276 | 0xd4f7_cbbb_f181_e452)
-            || !crate::emit::lower::host_nvidia()
-        {
-            return;
-        }
+        let hash = crate::emit::by_hash::current_hash();
+        if self.blocks.is_empty() || !matches!(hash,
+            0x915e_d81e_a580_a276 | 0xd4f7_cbbb_f181_e452 |
+            0x19ac_d330_dacc_8f32 | 0x11f0_5e25_425b_af60 | 0xfb93_cb23_cbe5_8dc0 |
+            0x3b8e_20bf_bc47_af72 | 0x2af1_5279_e972_b948 | 0x6539_386a_badf_88c7 |
+            0x804b_342c_b4b9_d1e9 | 0x34fb_51b8_a031_2e82 | 0x8bbc_bda6_008e_aa37
+        ) { return; }
+        // Keep extra live ranges short on RDNA. Only constant-buffer
+        // scalar extracts are shared, never texture or writable loads.
+        let distance = if crate::emit::lower::host_is_amd() {
+            if crate::emit::lower::host_is_rdna2() { 48 } else { 80 }
+        } else if crate::emit::lower::host_nvidia() {
+            if matches!(hash,0x915e_d81e_a580_a276 | 0xd4f7_cbbb_f181_e452) { 256 } else { 96 }
+        } else { return };
         let tree = self.dominator_tree();
         let mut repl = vec![None; self.insts.len()];
         let mut seen = FxHashMap::default();
@@ -11998,7 +12005,7 @@ impl Module {
                 let key = (*func, handle, index, lane);
                 // Bound the live range on programs with high register pressure.
                 if let Some(&(parent, earlier, at)) = seen.get(&key)
-                    && pos - at <= 256
+                    && pos - at <= distance
                     && Self::dominates(&tree.idom, parent, block)
                 {
                     repl[id as usize] = Some(V::Inst(earlier));
@@ -12024,8 +12031,9 @@ impl Module {
                 0x19ac_d330_dacc_8f32 | 0x11f0_5e25_425b_af60
                     | 0xfb93_cb23_cbe5_8dc0 | 0x3b8e_20bf_bc47_af72
                     | 0x2af1_5279_e972_b948 | 0xd4f7_cbbb_f181_e452
+                    | 0x6539_386a_badf_88c7 | 0x59b1_ba49_4f18_c894 | 0xb8ca_32a6_899b_87fb
             )
-            || !crate::emit::lower::host_nvidia()
+            || !(crate::emit::lower::host_nvidia() || crate::emit::lower::host_is_amd())
         {
             return;
         }
@@ -12058,12 +12066,17 @@ impl Module {
                 };
                 for (offset, bias) in [(a, c), (c, a)] {
                     let V::Inst(inner) = offset else { continue };
-                    let Op::Bin(Bin::Add, base, imm) = self.insts[inner as usize].op else {
+                    let Op::Bin(Bin::Add, first, second) = self.insts[inner as usize].op else {
                         continue;
                     };
-                    if uses[inner as usize] == 1
-                        && matches!(self.int_k(imm), Some((32, _)))
-                        && self.int_k(bias).is_none()
+                    // DXIL may commute a constant to the left. The folded
+                    // byte offset is still a wrapping i32 addition.
+                    let (base, imm) = match (self.int_k(first), self.int_k(second)) {
+                        (None, Some((32,_))) => (first,second),
+                        (Some((32,_)), None) => (second,first),
+                        _ => continue,
+                    };
+                    if uses[inner as usize] == 1 && self.int_k(bias).is_none()
                     {
                         candidates.insert(addr, ((base, bias), imm));
                         *counts.entry((base, bias)).or_insert(0usize) += 1;

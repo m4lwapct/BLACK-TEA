@@ -513,6 +513,7 @@ pub(crate) struct Dispatched {
 /// Our copies of a frame's depth and motion vectors. Whoever names them in
 /// a list holds a share until the list has run.
 struct InputCopies {
+    epoch: AtomicU64,
     depth: ID3D12Resource,
     vectors: ID3D12Resource,
     made_for: [D3D12_RESOURCE_DESC; 2],
@@ -576,14 +577,49 @@ fn drain_idle<T>(pool: &mut Vec<Arc<T>>) -> Vec<Arc<T>> {
     retired
 }
 
-pub(crate) fn discard_idle_inputs() {
+// A frame generator may keep a pre-resize pair alive past reset. Sweep
+// only that generation as submissions retire, even if FG has since stopped.
+static COPY_EPOCH: AtomicU64 = AtomicU64::new(0);
+static RETIRE_RESIZED: AtomicBool = AtomicBool::new(false);
+
+fn old_pairs<T>(pool: &mut Vec<Arc<T>>, old: impl Fn(&T) -> bool) -> (Vec<Arc<T>>, bool) {
+    let mut retired = Vec::new();
+    let mut busy = false;
+    for i in (0..pool.len()).rev() {
+        if old(&pool[i]) {
+            if Arc::strong_count(&pool[i]) == 1 {
+                retired.push(pool.swap_remove(i));
+            } else {
+                busy = true;
+            }
+        }
+    }
+    (retired, busy)
+}
+
+fn retire_resized() {
+    if !RETIRE_RESIZED.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
     let Ok(mut pool) = COPIES.try_lock() else { return };
-    let retired = drain_idle(&mut pool);
+    // Clear before reading the epoch so a concurrent reset cannot be lost.
+    RETIRE_RESIZED.swap(false, std::sync::atomic::Ordering::AcqRel);
+    let epoch = COPY_EPOCH.load(Relaxed);
+    let (retired, busy) = old_pairs(&mut pool, |pair| pair.epoch.load(Relaxed) != epoch);
+    if busy {
+        RETIRE_RESIZED.store(true, std::sync::atomic::Ordering::Release);
+    }
     drop(pool);
     if !retired.is_empty() {
         tracing::info!(pairs = retired.len(), "BLACK-TEA reset released idle depth and motion copies");
     }
     drop(retired);
+}
+
+pub(crate) fn discard_idle_inputs() {
+    COPY_EPOCH.fetch_add(1, Relaxed);
+    RETIRE_RESIZED.store(true, std::sync::atomic::Ordering::Release);
+    retire_resized();
 }
 
 /// Inputs by title list until submission, or `None` if the upscale or
@@ -684,11 +720,16 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
     let made_for = [like(depth_desc), like(vectors_desc)];
     let mut pool = held(&COPIES);
     match copy_slot(&pool, |copies| copies.made_for == made_for)? {
-        CopySlot::Reuse(index) => return Some(pool[index].clone()),
+        CopySlot::Reuse(index) => {
+            let pair = &pool[index];
+            pair.epoch.store(COPY_EPOCH.load(Relaxed), Relaxed);
+            return Some(pair.clone());
+        }
         CopySlot::Replace(index) => drop(pool.swap_remove(index)),
         CopySlot::New => {}
     }
     let made = Arc::new(InputCopies {
+        epoch: AtomicU64::new(COPY_EPOCH.load(Relaxed)),
         depth: texture(&made_for[0], INPUT_REST)?,
         vectors: texture(&made_for[1], INPUT_REST)?,
         made_for,
@@ -741,7 +782,8 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         return;
     };
     use crate::barriers::{ACCESS_COPY_SOURCE, ACCESS_SHADER_RESOURCE, around, holds, record_textures};
-    let (mut read, mut restore) = (Vec::new(), Vec::new());
+    type Guides = smallvec::SmallVec<[crate::barriers::Texture; 2]>;
+    let (mut read, mut restore) = (Guides::new(), Guides::new());
     let distinct_vectors = (depth.texture != vectors.texture).then_some(&vectors);
     for source in std::iter::once(&depth).chain(distinct_vectors) {
         // HostList::uses manages legacy states for layer-owned resources.
@@ -879,6 +921,7 @@ fn record_pending<T>(pending: &mut Vec<(usize, Option<T>)>, key: usize, inputs: 
 /// on the card's queue now, or held by their queue and run by the next
 /// present at the latest (`crate::queue::release_held`).
 pub(crate) fn submitted(lists: &[This]) {
+    retire_resized();
     if !PENDING_ANY.load(Relaxed) {
         return;
     }
@@ -2582,6 +2625,19 @@ pub(crate) fn report(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::{Arc, AtomicBool, Mutex, Relaxed, retire_idle, COPY_SLOTS, CopySlot, continuous_interval, copy_slot, drain_idle, dlss_status, recent_presents};
+
+    #[test]
+    fn resize_sweep_keeps_current_pairs_and_retries_old_references() {
+        let in_use = Arc::new(1);
+        let mut pool = vec![Arc::new(1), Arc::new(2), in_use.clone(), Arc::new(2)];
+        let sweep = |p: &mut Vec<Arc<u32>>| super::old_pairs(p, |&e| e != 2);
+        let (gone, busy) = sweep(&mut pool);
+        assert!(busy && gone.len() == 1 && pool.len() == 3);
+        drop(in_use);
+        let (gone, busy) = sweep(&mut pool);
+        assert!(!busy && gone.len() == 1 && pool.len() == 2);
+        assert!(pool.iter().all(|v| **v == 2));
+    }
 
     #[test]
     fn guide_copy_brackets_queue_specific_srvs_on_the_recording_list() {
