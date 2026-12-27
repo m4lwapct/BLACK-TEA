@@ -121,11 +121,9 @@ impl Heap {
     }
 
     /// The descriptor index of `handle` in this heap, if it lies in it.
+    #[inline]
     pub(crate) fn index(&self, handle: u64) -> Option<u32> {
-        let step = u64::from(increment(self.desc.kind)?);
-        let at = handle.checked_sub(self.start)?;
-        let index = at / step;
-        (index < u64::from(self.desc.count)).then_some(index as u32)
+        descriptor_index(self.desc.kind, self.start, self.desc.count, handle)
     }
 
     /// The handle past this heap's last descriptor (its start for a kind
@@ -363,10 +361,42 @@ impl Drop for Heap {
     }
 }
 
-/// Bytes per descriptor, by heap type (views, samplers, render targets,
-/// depth).
+/// Log2 of bytes per descriptor by heap type (views, samplers, targets, depth).
+// Both the ABI stride and the hot index calculation use this same
+// power-of-two layout. Interior byte addresses map to the containing slot.
+#[inline]
+fn increment_shift(kind: u32) -> Option<u32> {
+    [5, 4, 7, 7].get(kind as usize).copied()
+}
+
+#[inline]
 fn increment(kind: u32) -> Option<u32> {
-    [32, 16, 128, 128].get(kind as usize).copied()
+    Some(1 << increment_shift(kind)?)
+}
+
+#[inline]
+fn descriptor_index(kind: u32, start: u64, count: u32, handle: u64) -> Option<u32> {
+    let index = handle.checked_sub(start)? >> increment_shift(kind)?;
+    (index < u64::from(count)).then_some(index as u32)
+}
+
+#[test]
+fn descriptor_index_matches_byte_layout_including_partial_and_invalid_ranges() {
+    for kind in [0u32, 1, 2, 3, 4, u32::MAX] {
+        let step = [32u64, 16, 128, 128].get(kind as usize).copied();
+        assert_eq!(increment(kind).map(u64::from), step);
+        for count in [0u32, 1, 137, u32::MAX] {
+            for start in [0, 0x1700, u64::MAX - 63] {
+                let bytes = u64::from(count) * step.unwrap_or(0);
+                for at in [0, 1, 15, 16, 31, 32, 127, 128, bytes.saturating_sub(1), bytes, bytes + 1, u64::MAX] {
+                    let addr = start.wrapping_add(at);
+                    let reference = step.and_then(|s| addr.checked_sub(start).map(|d| d / s))
+                        .filter(|&i| i < u64::from(count)).map(|i| i as u32);
+                    assert_eq!(descriptor_index(kind, start, count, addr), reference);
+                }
+            }
+        }
+    }
 }
 
 /// Device method.

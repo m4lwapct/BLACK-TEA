@@ -109,10 +109,6 @@ const JOURNAL_SHARDS: usize = WW_SHARDS;
 static WRITE_WATCH_LOCKS: [Mutex<()>; WW_SHARDS] = [const { Mutex::new(()) }; WW_SHARDS];
 static JOURNALS: [RwLock<crate::shadow::cold_skip::Written>; JOURNAL_SHARDS] =
     [const { RwLock::new(crate::shadow::cold_skip::Written::new()) }; JOURNAL_SHARDS];
-/// With `LARP_DIRTY_4K`: `(last_ask, prev_ask, mask_4k)` per 64 KiB page for
-/// writes reported by `GetWriteWatch`, sharded identically to [`JOURNALS`].
-static SUB_JOURNALS: [RwLock<BTreeMap<usize, (u64, u64, u16)>>; JOURNAL_SHARDS] =
-    [const { RwLock::new(BTreeMap::new()) }; JOURNAL_SHARDS];
 /// In-flight guarded write notes between `guard()` releasing `GUARDS` and
 /// `journal_record_and_read_marked()` updating `JOURNALS`, per journal shard.
 static PENDING_JOURNAL_NOTES: [AtomicUsize; JOURNAL_SHARDS] =
@@ -132,25 +128,12 @@ pub(crate) fn subpages(start: usize, end: usize) -> Vec<(usize, u64, u64, u16)> 
         return Vec::new();
     }
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
-    let s0 = first >> JOURNAL_PAGE_STRIPE_SHIFT;
-    let s1 = (last - 1) >> JOURNAL_PAGE_STRIPE_SHIFT;
-    if s0 == s1 {
-        let sub = SUB_JOURNALS[journal_shard(first)]
-            .read()
-            .unwrap_or_else(|e| e.into_inner());
-        return sub
-            .range(first..last)
-            .map(|(&p, &(a, b, m))| (p, a, b, m))
-            .collect();
-    }
     let mut out = Vec::new();
-    for stripe in s0..=s1 {
+    for stripe in (first >> JOURNAL_PAGE_STRIPE_SHIFT)..=((last - 1) >> JOURNAL_PAGE_STRIPE_SHIFT) {
         let lo = first.max(stripe << JOURNAL_PAGE_STRIPE_SHIFT);
         let hi = last.min((stripe + 1) << JOURNAL_PAGE_STRIPE_SHIFT);
-        let sub = SUB_JOURNALS[stripe & (JOURNAL_SHARDS - 1)]
-            .read()
-            .unwrap_or_else(|e| e.into_inner());
-        out.extend(sub.range(lo..hi).map(|(&p, &(a, b, m))| (p, a, b, m)));
+        let j = journal_shard_read(stripe & (JOURNAL_SHARDS - 1));
+        j.extend_subpages(lo, hi, &mut out);
     }
     out
 }
@@ -243,38 +226,6 @@ fn journal_record_and_read(
     journal_record_and_read_marked(pages, now, first, last, kernel_sub, None)
 }
 
-fn record_sub_entry(
-    sub: &mut BTreeMap<usize, (u64, u64, u16)>,
-    page: usize,
-    now: u64,
-    before: u64,
-    mask: u16,
-) {
-    if before == now {
-        if let Some(entry) = sub.get_mut(&page)
-            && entry.0 == now
-        {
-            entry.2 |= mask;
-        }
-    } else {
-        sub.insert(page, (now, before, mask));
-    }
-}
-
-/// Promotes or resets sub-page tracking on non-kernel whole-page writes so a
-/// dirty byte can never be skipped by a stale 4 KiB bitmask.
-fn promote_sub_whole(
-    sub: &mut BTreeMap<usize, (u64, u64, u16)>,
-    page: usize,
-    now: u64,
-    before: u64,
-) {
-    if let Some(entry) = sub.get_mut(&page) {
-        let prev = if entry.0 == now { entry.1 } else { before };
-        *entry = (now, prev, u16::MAX);
-    }
-}
-
 fn journal_record_and_read_marked(
     pages: &[(usize, u16)],
     now: u64,
@@ -285,7 +236,6 @@ fn journal_record_and_read_marked(
 ) -> Vec<(usize, u64)> {
     let d4k = dirty4k();
     let track_sub = kernel_sub && d4k;
-    let clear_sub = !kernel_sub && d4k;
     if pages.is_empty() {
         return if first < last {
             journal_read_range_marked(first, last, marks)
@@ -304,67 +254,28 @@ fn journal_record_and_read_marked(
             .all(|&(p, _)| (p >> JOURNAL_PAGE_STRIPE_SHIFT) == s0)
             .then_some(s0)
     };
+    let record = |j: &mut crate::shadow::cold_skip::Written, page: usize, mask: u16| {
+        if j.publish(page, now, track_sub.then_some(mask)) != Some(now) {
+            bump_region_epochs(page * PAGE, (page + 1) * PAGE);
+        }
+    };
     if let Some(s0) = single {
-        let shard = s0 & (JOURNAL_SHARDS - 1);
-        let mut prevs: Vec<(usize, u64, u16)> = Vec::new();
         let mut out = Vec::new();
-        {
-            let mut j = journal_shard_write(shard);
-            for &(page, mask) in pages {
-                let before = j.insert(page, now).unwrap_or(0);
-                if before != now {
-                    bump_region_epochs(page * PAGE, (page + 1) * PAGE);
-                }
-                if d4k {
-                    prevs.push((page, before, mask));
-                }
-            }
-            if first < last {
-                j.extend_noted(first, last, marks, &mut out);
-            }
+        let mut j = journal_shard_write(s0 & (JOURNAL_SHARDS - 1));
+        for &(page, mask) in pages {
+            record(&mut j, page, mask);
         }
-        if track_sub && !prevs.is_empty() {
-            let mut sub = SUB_JOURNALS[shard].write().unwrap_or_else(|e| e.into_inner());
-            for (page, before, mask) in prevs {
-                record_sub_entry(&mut sub, page, now, before, mask);
-            }
-        } else if clear_sub && !prevs.is_empty() {
-            let mut sub = SUB_JOURNALS[shard].write().unwrap_or_else(|e| e.into_inner());
-            for (page, before, _) in prevs {
-                promote_sub_whole(&mut sub, page, now, before);
-            }
-        }
+        if first < last { j.extend_noted(first, last, marks, &mut out); }
         return out;
     }
     let mut i = 0;
     while i < pages.len() {
         let stripe = pages[i].0 >> JOURNAL_PAGE_STRIPE_SHIFT;
-        let shard = stripe & (JOURNAL_SHARDS - 1);
-        let mut prevs: Vec<(usize, u64, u16)> = Vec::new();
-        {
-            let mut j = journal_shard_write(shard);
-            while i < pages.len() && (pages[i].0 >> JOURNAL_PAGE_STRIPE_SHIFT) == stripe {
-                let (page, mask) = pages[i];
-                let before = j.insert(page, now).unwrap_or(0);
-                if before != now {
-                    bump_region_epochs(page * PAGE, (page + 1) * PAGE);
-                }
-                if d4k {
-                    prevs.push((page, before, mask));
-                }
-                i += 1;
-            }
-        }
-        if track_sub && !prevs.is_empty() {
-            let mut sub = SUB_JOURNALS[shard].write().unwrap_or_else(|e| e.into_inner());
-            for (page, before, mask) in prevs {
-                record_sub_entry(&mut sub, page, now, before, mask);
-            }
-        } else if clear_sub && !prevs.is_empty() {
-            let mut sub = SUB_JOURNALS[shard].write().unwrap_or_else(|e| e.into_inner());
-            for (page, before, _) in prevs {
-                promote_sub_whole(&mut sub, page, now, before);
-            }
+        let mut j = journal_shard_write(stripe & (JOURNAL_SHARDS - 1));
+        while i < pages.len() && (pages[i].0 >> JOURNAL_PAGE_STRIPE_SHIFT) == stripe {
+            let (page, mask) = pages[i];
+            record(&mut j, page, mask);
+            i += 1;
         }
     }
     if first < last {
@@ -378,30 +289,17 @@ fn journal_record_range(first: usize, last: usize, now: u64) {
     if first >= last {
         return;
     }
-    let clear_sub = dirty4k();
     let s0 = first >> JOURNAL_PAGE_STRIPE_SHIFT;
     let s1 = (last - 1) >> JOURNAL_PAGE_STRIPE_SHIFT;
     for stripe in s0..=s1 {
         let lo = first.max(stripe << JOURNAL_PAGE_STRIPE_SHIFT);
         let hi = last.min((stripe + 1) << JOURNAL_PAGE_STRIPE_SHIFT);
         let shard = stripe & (JOURNAL_SHARDS - 1);
-        let mut prevs: Vec<(usize, u64)> = Vec::new();
         {
             let mut j = journal_shard_write(shard);
-            for page in lo..hi {
-                let before = j.insert(page, now).unwrap_or(0);
-                if clear_sub {
-                    prevs.push((page, before));
-                }
-            }
+            for page in lo..hi { j.publish(page, now, None); }
         }
         bump_region_epochs(lo * PAGE, hi * PAGE);
-        if clear_sub && !prevs.is_empty() {
-            let mut sub = SUB_JOURNALS[shard].write().unwrap_or_else(|e| e.into_inner());
-            for (page, before) in prevs {
-                promote_sub_whole(&mut sub, page, now, before);
-            }
-        }
     }
 }
 
@@ -420,13 +318,7 @@ fn journal_clear_range(first: usize, last: usize) {
             let mut j = journal_shard_write(shard);
             j.clear_range(lo, hi);
         }
-        if dirty4k() {
-            let mut sub = SUB_JOURNALS[shard].write().unwrap_or_else(|e| e.into_inner());
-            let keys: Vec<usize> = sub.range(lo..hi).map(|(&p, _)| p).collect();
-            for p in keys {
-                sub.remove(&p);
-            }
-        }
+
     }
 }
 
@@ -501,6 +393,11 @@ fn merge_page_intervals(intervals: &mut Vec<(usize, usize)>) {
         return;
     }
     intervals.sort_unstable_by_key(|&(a, b)| (a, b));
+    merge_sorted_pages(intervals);
+}
+
+fn merge_sorted_pages(intervals: &mut Vec<(usize, usize)>) {
+    if intervals.len() < 2 { return; }
     let mut write = 0;
     for i in 1..intervals.len() {
         let (first, last) = intervals[i];
@@ -625,11 +522,38 @@ fn ask_ahead_ranges(ranges: &[(usize, usize)], allow_singletons: bool) -> Vec<(u
     covered
 }
 
-fn ask_pieces(pieces: &mut [(usize, usize)], allow_singletons: bool) -> Vec<(usize, usize)> {
+// Multiple lists can reference the same range. One successful reset covers
+// them all. On failure it remains uncovered for the normal per-write path.
+// Keep pairs in batch-only mode, where they qualify a range for prefetch.
+fn prepare_pieces(pieces: &mut Vec<(usize, usize)>, allow_singletons: bool) {
+    pieces.sort_unstable();
+    if allow_singletons {
+        pieces.dedup();
+    }
+}
+
+#[test]
+fn submission_dedup_preserves_distinct_overlaps_and_batch_pairs() {
+    let mut pieces = vec![(7, 9), (3, 5), (3, 6), (3, 5), (7, 9)];
+    prepare_pieces(&mut pieces, false);
+    assert_eq!(pieces.len(), 5);
+    prepare_pieces(&mut pieces, true);
+    assert_eq!(pieces, [(3, 5), (3, 6), (7, 9)]);
+    let mut covered = Vec::new();
+    let mut calls = Vec::new();
+    ask_singletons(&pieces, &mut covered, |a, b| {
+        calls.push((a, b));
+        a != 7
+    });
+    assert_eq!(calls, pieces);
+    assert_eq!(covered, [(3, 6)]);
+}
+
+fn ask_pieces(pieces: &mut Vec<(usize, usize)>, allow_singletons: bool) -> Vec<(usize, usize)> {
     if pieces.is_empty() || (!allow_singletons && pieces.len() < 2) {
         return Vec::new();
     }
-    pieces.sort_unstable();
+    prepare_pieces(pieces, allow_singletons);
     let mut covered = Vec::new();
     let mut i = 0;
     while i < pieces.len() {
@@ -644,7 +568,7 @@ fn ask_pieces(pieces: &mut [(usize, usize)], allow_singletons: bool) -> Vec<(usi
             k += 1;
         }
         if k - i >= 2 {
-            ask_run(&pieces[i..k], &mut covered);
+            ask_run(&pieces[i..k], last, &mut covered);
         }
         i = k;
     }
@@ -653,7 +577,15 @@ fn ask_pieces(pieces: &mut [(usize, usize)], allow_singletons: bool) -> Vec<(usi
         // to individual pieces. Ask about those once for the submission.
         ask_singletons(pieces, &mut covered, ask_kernel);
     }
-    merge_page_intervals(&mut covered);
+    // Successful queries are emitted in order, even after recursive
+    // subdivision. A singleton appended after them may break that order.
+    if covered.len() > 1 {
+        if covered.is_sorted_by_key(|r| r.0) {
+            merge_sorted_pages(&mut covered);
+        } else {
+            merge_page_intervals(&mut covered);
+        }
+    }
     covered
 }
 
@@ -788,19 +720,22 @@ pub(crate) fn wrote(at: usize, len: usize) {
 /// One kernel asking for `pieces` (page ranges in order); by halves if it
 /// fails, as a run across two reservations or into memory that is not
 /// write-watched does. A piece alone is left to [`writes`].
-fn ask_run(pieces: &[(usize, usize)], covered: &mut Vec<(usize, usize)>) {
+fn ask_run(pieces: &[(usize, usize)], last: usize, covered: &mut Vec<(usize, usize)>) {
     if pieces.len() < 2 {
         return;
     }
     let first = pieces[0].0;
-    let last = pieces.iter().map(|p| p.1).max().unwrap_or(first);
     if ask_kernel(first, last) {
         covered.push((first, last));
         return;
     }
     let (a, b) = pieces.split_at(pieces.len() / 2);
-    ask_run(a, covered);
-    ask_run(b, covered);
+    for half in [a, b] {
+        if half.len() > 1 {
+            let end = half.iter().map(|p| p.1).max().unwrap();
+            ask_run(half, end, covered);
+        }
+    }
 }
 
 /// Runs `GetWriteWatch(WRITE_WATCH_FLAG_RESET)` for page range `[first, last)`
@@ -809,15 +744,15 @@ fn query_write_watch_locked(
     first: usize,
     last: usize,
     site: u8,
-) -> Option<Vec<(usize, u16)>> {
+) -> Option<smallvec::SmallVec<[(usize, u16); 16]>> {
     use windows_sys::Win32::System::Memory::GetWriteWatch;
     const WRITE_WATCH_FLAG_RESET: u32 = 1;
     if first >= last {
-        return Some(Vec::new());
+        return Some(smallvec::SmallVec::new());
     }
     let needed = (last - first) * (PAGE / KERNEL_PAGE);
     if needed == 0 {
-        return Some(Vec::new());
+        return Some(smallvec::SmallVec::new());
     }
     thread_local! {
         static FOUND: std::cell::RefCell<(Vec<usize>, u32)> =
@@ -854,10 +789,10 @@ fn query_write_watch_locked(
         let _ = site;
         if failed {
             trim_found(found, stale, needed);
-            return (true, Vec::new());
+            return (true, smallvec::SmallVec::new());
         }
         let gran = granularity as usize;
-        let mut dedup: Vec<(usize, u16)> = Vec::with_capacity(count.min(max_pages));
+        let mut dedup: smallvec::SmallVec<[(usize, u16); 16]> = smallvec::SmallVec::with_capacity(count.min(max_pages));
         for &at in &found[..count] {
             let page = at / PAGE;
             let bit = if gran >= PAGE {
@@ -937,7 +872,7 @@ pub(crate) fn clean_ahead_or_journal(
         let lo = first.max(stripe << JOURNAL_PAGE_STRIPE_SHIFT);
         let hi = last.min((stripe + 1) << JOURNAL_PAGE_STRIPE_SHIFT);
         let j = journal_shard_read(stripe & (JOURNAL_SHARDS - 1));
-        if j.range(lo..hi).any(|(_, &w)| w > last_asked) {
+        if j.newer(lo, hi, last_asked) {
             return None;
         }
     }
@@ -971,13 +906,13 @@ pub(crate) fn asked_any(
     let s1 = (last - 1) >> JOURNAL_PAGE_STRIPE_SHIFT;
     if s0 == s1 {
         let j = journal_shard_read(journal_shard(first));
-        return Some(j.range(first..last).any(|(&p, &w)| pred(p, w)));
+        return Some(j.any_matching(first, last, 0, pred));
     }
     for stripe in s0..=s1 {
         let lo = first.max(stripe << JOURNAL_PAGE_STRIPE_SHIFT);
         let hi = last.min((stripe + 1) << JOURNAL_PAGE_STRIPE_SHIFT);
         let j = journal_shard_read(stripe & (JOURNAL_SHARDS - 1));
-        if j.range(lo..hi).any(|(&p, &w)| pred(p, w)) {
+        if j.any_matching(lo, hi, 0, &mut pred) {
             return Some(true);
         }
     }
@@ -1134,7 +1069,7 @@ pub(crate) fn clean_guarded_or_journal(
         let lo = first.max(stripe << JOURNAL_PAGE_STRIPE_SHIFT);
         let hi = last.min((stripe + 1) << JOURNAL_PAGE_STRIPE_SHIFT);
         let j = journal_shard_read(stripe & (JOURNAL_SHARDS - 1));
-        if j.range(lo..hi).any(|(_, &w)| w > last_asked) {
+        if j.newer(lo, hi, last_asked) {
             return None;
         }
     }

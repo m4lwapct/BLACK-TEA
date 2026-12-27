@@ -65,10 +65,11 @@ static class Profile
 
     public static Dictionary<string,string> Values(Preferences p,Gpu gpu)
     {
+        p=p.ForDevice(gpu);
         var m=new Dictionary<string,string>{
             ["upscaler"]="dlss",["upscaler_mode"]=p.DlssMode.ToLowerInvariant(),
             ["neural_rendering"]=p.Neural?"on":"off",["neural_rendering_scale"]=p.ModelPercent(gpu)+"%",
-            ["ray_reconstruction"]=p.Ray?"on":"off",["frame_rate"]=Preferences.Caps[p.Cap],
+            ["ray_reconstruction"]=p.UseRayReconstruction?"on":"off",["frame_rate"]=Preferences.Caps[p.Cap],
             ["frame_generation"]=p.FG==1?"off":p.FG+"x",["frame_generator"]="dlss",
             ["reflex"]=p.Boost?"boost":"on",["upscaler_sharpener"]="rcas",
             ["upscaler_sharpening"]=p.Sharpen switch {1=>"off",2=>"0.1",3=>"0.2",_=>p.Mode==1?"0.2":p.Mode==3?"0.1":"off"},
@@ -77,6 +78,7 @@ static class Profile
         foreach(var def in Catalog)
             if(def.Key!="resolution" && p.Overrides.TryGetValue(def.Key,out string? v) && (v=="default" || def.Values.Contains(v)))
                 m[def.Key]=v;
+        if(p.ReducedRt)m["ray_reconstruction"]="off";
         return m;
     }
 
@@ -88,6 +90,7 @@ static class Profile
         d.Remove(key);
         if(v!="preset") d[key]=v;
         p=p with {Overrides=d};
+        if(key=="frame_generator" && v!="dlss" && p.Mfg)p=p with {Mfg=false,FG=Math.Min(2,p.FG)};
         if(v=="preset")return p;
         switch(key)
         {
@@ -112,9 +115,11 @@ static class Profile
 
     public static Preferences Write(Preferences p,Gpu gpu,string home)
     {
+        p=p.ForDevice(gpu);
         var values=Values(p,gpu);
         string path=SettingPath(p,home);
         Merge(path,values,"; BLACK-TEA / F10\n[picture]\n");
+        File.WriteAllText(path+".black-tea-device",gpu.IsAmd?"amd":"standard");
         var keys=p.Bindings.Where(x=>Keys.ContainsKey(x.Key)).ToDictionary();
         Merge(p.KeysAt(home),keys,BindTemplate);
         return p with {LastProfile=Read(path),Bindings=new()};
@@ -122,9 +127,12 @@ static class Profile
     public static Preferences Sync(Preferences p,string home)
     {
         if(p.LastProfile.Count==0)return p;
-        var file=Read(SettingPath(p,home));
+        string path=SettingPath(p,home);
+        if(File.Exists(path+".black-tea-device") &&
+            File.ReadAllText(path+".black-tea-device")!=(p.RadeonProfile?"amd":"standard"))return p;
+        var file=Read(path);
         foreach(var def in Catalog)
-            if(def.Key!="resolution" && file.TryGetValue(def.Key,out var value) &&
+            if(!(p.ReducedRt && def.Key=="ray_reconstruction") && def.Key!="resolution" && file.TryGetValue(def.Key,out var value) &&
                 p.LastProfile.GetValueOrDefault(def.Key)!=value && (value=="default" || def.Values.Contains(value)))
                 p=WithValue(p,def.Key,value);
         return p with {LastProfile=file};
@@ -146,6 +154,8 @@ partial record Preferences
     public bool On(string key)=>Pick(key)=="On";
     public Preferences SetOption(string key,string value)
     {
+        if(key=="dlssInt8" && value!="" && Mfg)
+            return (this with {Mfg=false,FG=1}).SetOption(key,value);
         var d=new Dictionary<string,string>(Launch);
         if(string.IsNullOrEmpty(value))d.Remove(key);else d[key]=value;
         return this with {Launch=d};
@@ -156,13 +166,13 @@ partial record Preferences
     public string SavePath=>Path.Combine(DataAt(Home),Saves.Title,"saves");
     public string ActualUpscaler=>Overrides.GetValueOrDefault("upscaler","dlss");
     public string Generator=>Overrides.GetValueOrDefault("frame_generator","dlss");
-    public string UpscaleLabel=>ActualUpscaler=="dlss" && Overrides.GetValueOrDefault("upscaler_mode")=="native"?"DLAA Native":ActualUpscaler switch {"off"=>"Game TAAU","default"=>"Auto",_=>ActualUpscaler.ToUpperInvariant()+" "+Overrides.GetValueOrDefault("upscaler_mode",DlssMode)};
+    public string UpscaleLabel=>ActualUpscaler=="dlss" && Overrides.GetValueOrDefault("upscaler_mode")=="native"?"DLAA Native":ActualUpscaler switch {"off"=>"Game TAAU","default"=>"Auto",_=>(ActualUpscaler=="xess"?"XeSS":ActualUpscaler.ToUpperInvariant())+" "+Overrides.GetValueOrDefault("upscaler_mode",DlssMode)};
     public Preferences Reset(params string[] fields)=>this with { Overrides=Overrides.Where(k=>!fields.Contains(k.Key)).ToDictionary() };
     public Preferences Recovery()
     {
         var p=SafeSettings() with { Overrides=Overrides.Keys.ToDictionary(k=>k,k=>"default") };
         return p.Reset("upscaler","upscaler_mode","frame_rate","upscaler_sharpener","upscaler_sharpening","frame_generator","frame_generation","neural_rendering","neural_rendering_scale","ray_reconstruction","texture_detail","reflex")
-            .SetOption("pcPreset","").SetOption("dlssInt8","").SetOption("alias","Off").SetOption("mods","Off").SetOption("output","").SetOption("console","Series S");
+            .SetOption("pcPreset","").SetOption("dlssInt8","").SetOption("alias","Off").SetOption("mods","Off").SetOption("output","").Focus(1);
     }
 }
 
@@ -173,12 +183,12 @@ static class LaunchPolicy
         var env=info.Environment;
         void Flag(string key,string name,string value="1"){if(p.On(key))env[name]=value;}
         void Copy(string key,string name){if(p.Pick(key) is {Length:>0} value)env[name]=value;}
-        env["LARP_OVERLAY_THEME"]="bg=#0C1020;bg-elevated=#1C2340;accent=#67F2D1;surface=#2B3353;surface-hover=#36436B;border=#2F395A;border-strong=#445585;fg=#F3F6FF;fg-muted=#B4C3E6;fg-subtle=#8093B6;ok=#C0B5FF;warn=#FFC083;danger=#FF8998";
-        Copy("theme","LARP_OVERLAY_THEME");
+        env["LARP_OVERLAY_THEME"]="bg=#10080B;bg-elevated=#370D16;surface=#271015;surface-hover=#541521;border=#671824;border-strong=#C02236;fg=#FFF5F5;fg-muted=#E7C8CD;fg-subtle=#C6959D;accent=#FF4958;ok=#FF919A;warn=#FFB79C;danger=#FF5964";
+        if(p.Pick("theme") is not ("" or "Black Tea" or "ember"))Copy("theme","LARP_OVERLAY_THEME");
         env["LARP_DATA_DIR"]=p.DataAt(home);
         env["LARP_CACHE_DIR"]=p.CacheAt(home);
         env["LARP_MNK_BINDINGS"]=p.KeysAt(home);
-        env["LARP_SHADER_REPLACE"]=p.Pick("shaderReplace",Path.Combine(Engine.Bin,"shader-replace"));
+        env["LARP_SHADER_REPLACE"]=p.Pick("shaderReplace",Engine.Replacements(gpu));
         if(p.Pick("alias")=="On" || (p.Pick("alias")=="" && p.Mode!=2 && p.Schedule!=2 && gpu.MiB is >0 and <13000))
             env["LARP_ALIAS_SHARE"]="1";
         if(p.Pick("alias")=="Off")env["LARP_ALIAS_SHARE"]="0";

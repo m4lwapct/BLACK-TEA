@@ -198,6 +198,7 @@ impl WaveUniform {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CseScope {
+    MaterialTables,
     AllCrossBlock,
     NoFixedCrossBlock,
     LocalPressureOps,
@@ -2113,7 +2114,24 @@ impl Module {
         if passes & DEAD != 0 {
             self.relax_class_products();
         }
-        let cfg = self.opt_config_for(passes, profile);
+        let mut cfg = self.opt_config_for(passes, profile);
+        // Keep the unpromoted material layout used to avoid NVIDIA flicker.
+        // On these captured programs its descriptor lookup chains recur on
+        // many paths. Reuse an identical dominating chain without hoisting
+        // reads or changing the root signature, heap bounds or samplers.
+        if self.pixel_stage
+            && cfg.cse == CseScope::LocalPressureOps
+            && matches!(
+                crate::emit::by_hash::current_hash(),
+                0x19ac_d330_dacc_8f32 | 0x11f0_5e25_425b_af60 | 0xfb93_cb23_cbe5_8dc0
+                    | 0x3b8e_20bf_bc47_af72 | 0x2af1_5279_e972_b948
+                    | 0x6539_386a_badf_88c7 | 0xd4f7_cbbb_f181_e452
+            )
+            && crate::emit::lower::host_nvidia()
+            && !crate::emit::lower::promote_bindings_enabled()
+        {
+            cfg.cse = CseScope::MaterialTables;
+        }
         let mut ped_search = branches == AmdBranches::Skinning && passes & FACTS != 0;
         if passes & (MODULE & !DEAD & !WIDE) != 0 {
             // Values merged in one round can make two joins the same in
@@ -2132,7 +2150,7 @@ impl Module {
                     changed |= self.simplify_select_trees();
                     changed |= self.narrow_guarded_selects();
                     changed |= self.prune();
-                    if branches == AmdBranches::Classifier {
+                    if branches == AmdBranches::Plain {
                         changed |= self.branch_on_plain_conditions();
                     }
                     let reached = if passes & DEAD != 0 {
@@ -2250,7 +2268,11 @@ impl Module {
         if passes & (FOLD | DEAD) == (FOLD | DEAD) {
             // Run after our explicit DXIL FMad pass. Driver contraction
             // under fast-math flags is still up to the driver.
+            self.direct_octa_samples();
             self.fold_scaled_integer_guards();
+            if passes & INT_RANGE != 0 {
+                self.trim_packed_registers();
+            }
             self.merge_linear_blocks();
         }
         if passes & WIDE != 0 {
@@ -2286,11 +2308,14 @@ impl Module {
                 self.drop_dead();
             }
             self.narrow_raw_loads();
+            self.share_vehicle_offsets();
+            self.share_nearby_constant_lanes();
         }
+        if passes & (REUSE | INT_RANGE | DEAD) == (REUSE | INT_RANGE | DEAD) {
+            self.share_integer_fields();
+        }
+        self.finish_control_flow(passes, branches);
         if passes & DEAD != 0 {
-            self.drop_dead();
-            self.dedup_barriers();
-            self.narrow_barrier_modes();
             if passes & REUSE != 0
                 && cfg.sink_remat != SinkRematMode::None
                 && !self.blocks.is_empty()
@@ -2323,6 +2348,18 @@ impl Module {
             // Folding can remove the last call to an intrinsic. Its unused
             // declaration is invalid even when instruction DCE is disabled.
             self.drop_unused_functions();
+        }
+    }
+
+    fn finish_control_flow(&mut self, passes: u32, branches: AmdBranches) {
+        // A late merge can reintroduce an inverted branch on Radeon.
+        if branches == AmdBranches::Plain && passes & FOLD != 0 {
+            self.branch_on_plain_conditions();
+        }
+        if passes & DEAD != 0 {
+            self.drop_dead();
+            self.dedup_barriers();
+            self.narrow_barrier_modes();
         }
     }
 
@@ -4732,6 +4769,240 @@ impl Module {
             }
         }
         None
+    }
+
+    // Raw byte addressing may pack two dwords, shift the pair by two,
+    // then immediately discard the high half. Only a left shift can be
+    // narrowed this way. Preserve the wide producer for all its other uses.
+    fn local_dword_shift(&mut self, value: V) -> Option<Op> {
+        let &Op::Bin(Bin::Shl, pair, count) = self.op_of(value)? else {
+            return None;
+        };
+        let (64, n @ 1..=31) = self.int_k(count)? else { return None };
+        let &Op::Bin(Bin::Or, a, b) = self.op_of(pair)? else { return None };
+        for (lo, hi) in [(a, b), (b, a)] {
+            if let Some(&Op::Cast(Cast::ZExt, src)) = self.op_of(lo)
+                && self.int_bits(self.type_of(src)) == Some(32)
+                && let Some(&Op::Bin(Bin::Shl, _, by)) = self.op_of(hi)
+                && let Some((64, 32..=63)) = self.int_k(by)
+            {
+                return Some(Op::Bin(Bin::Shl, src, self.i32(n as u32)));
+            }
+        }
+        None
+    }
+
+    // Late lowering can reintroduce a packed view's shift or mask for
+    // every load in the same material. Share exact integer results only
+    // where the first definition dominates. No motion across branches.
+    fn share_integer_fields(&mut self) {
+        if self.blocks.is_empty() {
+            return;
+        }
+        let mut narrowed = false;
+        for b in 0..self.blocks.len() {
+            for j in 0..self.blocks[b].body.len() {
+                let id = self.blocks[b].body[j] as usize;
+                if let Op::Cast(Cast::Trunc, wide) = self.insts[id].op
+                    && self.int_bits(self.insts[id].ty) == Some(32)
+                    && let Some(op) = self.local_dword_shift(wide)
+                {
+                    self.insts[id].op = op;
+                    narrowed = true;
+                }
+            }
+        }
+        if narrowed {
+            self.drop_dead();
+        }
+        if self.insts.len() < 64 {
+            return;
+        }
+        let tree = self.dominator_tree();
+        let mut repl = vec![None; self.insts.len()];
+        let mut changed = false;
+        let mut seen = FxHashMap::default();
+        for &b in &tree.order {
+            for (pos, &id) in self.blocks[b].body.iter().enumerate() {
+                let ir = &self.insts[id as usize];
+                let key = match ir.op {
+                    Op::Bin(op @ (Bin::LShr | Bin::Shl | Bin::And | Bin::Or | Bin::Xor | Bin::Add), a, c)
+                        if matches!(self.int_bits(ir.ty), Some(1 | 32)) => {
+                        let (mut x, mut y) = (resolve(&repl, a), resolve(&repl, c));
+                        if !matches!(op, Bin::LShr | Bin::Shl) && x > y {
+                            std::mem::swap(&mut x, &mut y);
+                        }
+                        if !matches!(x, V::Const(_)) && !matches!(y, V::Const(_)) {
+                            continue;
+                        }
+                        (op as u8, x, y)
+                    }
+                    Op::Cmp(op @ (pred::EQ | pred::NE), a, c) => {
+                        let (x, y) = (resolve(&repl, a), resolve(&repl, c));
+                        (op, x.min(y), x.max(y))
+                    }
+                    _ => continue,
+                };
+                if let Some(&(parent, at, first)) = seen.get(&key) {
+                    // Limit live range growth in large, branching shaders.
+                    let close = if parent == b {
+                        pos - at <= 256
+                    } else {
+                        tree.depth[b].saturating_sub(tree.depth[parent]) <= 4
+                            && Self::dominates(&tree.idom, parent, b)
+                            && pos + self.blocks[parent].body.len() - at <= 192
+                    };
+                    if close {
+                        repl[id as usize] = Some(V::Inst(first));
+                        changed = true;
+                        continue;
+                    }
+                }
+                seen.insert(key, (b, pos, id));
+            }
+        }
+        if changed {
+            self.rewrite_values(&repl);
+            self.drop_dead();
+        }
+    }
+
+    // A console register frequently holds two independent halves or several
+    // vertex attributes. Follow only the bits this consumer reads. Other
+    // consumers of the original packed word (including stores) keep it.
+    fn packed_field_source(&self, mut v: V, needed: u32) -> V {
+        let low = needed.trailing_zeros();
+        let top = 32 - needed.leading_zeros();
+        let empty = |x: V| {
+            if let Some((32, k)) = self.int_k(x) {
+                return k as u32 & needed == 0;
+            }
+            if let Some(&Op::Bin(Bin::And, a, b)) = self.op_of(x)
+                && [a, b].into_iter().any(|m| {
+                    self.int_k(m).is_some_and(|(w, k)| w == 32 && k as u32 & needed == 0)
+                })
+            {
+                return true;
+            }
+            self.low_zero_bits(x) >= top
+                || (low > 0 && self.unsigned_max(x, 32, 3) < (1u64 << low))
+        };
+        for _ in 0..6 {
+            let Some(&Op::Bin(op, a, b)) = self.op_of(v) else { break };
+            v = match op {
+                Bin::Or | Bin::Xor if empty(a) => b,
+                Bin::Or | Bin::Xor if empty(b) => a,
+                Bin::And if self.int_k(a).is_some_and(|(_, k)| k as u32 & needed == needed) => b,
+                Bin::And if self.int_k(b).is_some_and(|(_, k)| k as u32 & needed == needed) => a,
+                _ => break,
+            };
+        }
+        v
+    }
+
+    fn unpack_register(&mut self, i: u32, changed: &mut bool) -> Option<V> {
+        let inst = &self.insts[i as usize];
+        let Op::Bin(op @ (Bin::LShr | Bin::Shl | Bin::And), a, b) = inst.op else {
+            return None;
+        };
+        let (x, arg) = if op == Bin::And && self.int_k(a).is_some() {
+            (b, a)
+        } else {
+            (a, b)
+        };
+        let (32, count) = self.int_k(arg)? else { return None };
+        let needed = match op {
+            Bin::LShr if (1..32).contains(&count) => u32::MAX << count,
+            Bin::Shl if (1..32).contains(&count) => u32::MAX >> count,
+            Bin::And if (1..u32::MAX as u64).contains(&count) => count as u32,
+            _ => return None,
+        };
+        let source = self.packed_field_source(x, needed);
+        if source == x {
+            return None;
+        }
+        *changed = true;
+        if op == Bin::And && needed & needed.wrapping_add(1) == 0
+            && self.unsigned_max(source, 32, 4) <= u64::from(needed)
+        {
+            return Some(source);
+        }
+        if op == Bin::LShr
+            && let Some(&Op::Bin(Bin::Shl, value, n)) = self.op_of(source)
+            && self.int_k(n) == Some((32, count))
+        {
+            // Recover only the bits that survived the original left shift.
+            let keep = u32::MAX >> count;
+            if self.unsigned_max(value, 32, 4) <= u64::from(keep) {
+                return Some(value);
+            }
+            let mask = self.i32(keep);
+            self.insts[i as usize].op = Op::Bin(Bin::And, value, mask);
+        } else {
+            self.insts[i as usize].op = Op::Bin(op, source, arg);
+        }
+        None
+    }
+
+    // Do this after floating point simplification. No new opportunities for
+    // skipping FP16 rounding are exposed to the fast-math pass.
+    fn trim_packed_registers(&mut self) {
+        for _ in 0..3 {
+            let mut changed = false;
+            let mut replacements = None;
+            for b in 0..self.blocks.len() {
+                for j in 0..self.blocks[b].body.len() {
+                    let i = self.blocks[b].body[j];
+                    let result = if let Some(bits) =
+                        self.unary_arg(V::Inst(i), "dx.op.legacyF16ToF32", 131)
+                    {
+                        let src = self.packed_field_source(bits, 0xffff);
+                        if let Some((32, n)) = self.int_k(src) {
+                            Self::finite_half_bits(n as u16).map(|k| self.f32(k))
+                        } else {
+                            if src != bits
+                                && let Op::Call(_, args) = &mut self.insts[i as usize].op
+                            {
+                                args[1] = src;
+                                changed = true;
+                            }
+                            None
+                        }
+                    } else {
+                        self.unpack_register(i, &mut changed)
+                    };
+                    if let Some(v) = result {
+                        let repl = replacements.get_or_insert_with(|| vec![None; self.insts.len()]);
+                        repl[i as usize] = Some(v);
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+            if let Some(repl) = replacements {
+                self.rewrite_values(&repl);
+            }
+            self.drop_dead();
+        }
+    }
+
+    // Exact binary16 to binary32 constant expansion, including signed
+    // zero and subnormals. Leave NaNs and infinities to the DXIL intrinsic.
+    fn finite_half_bits(h: u16) -> Option<u32> {
+        let sign = u32::from(h & 0x8000) << 16;
+        let fraction = u32::from(h & 0x03ff);
+        let exp = u32::from((h >> 10) & 31);
+        Some(sign | match exp {
+            31 => return None,
+            0 if fraction == 0 => 0,
+            0 => {
+                let msb = fraction.ilog2();
+                ((msb + 103) << 23) | ((fraction << (23 - msb)) & 0x7f_ffff)
+            }
+            _ => ((exp + 112) << 23) | (fraction << 13),
+        })
     }
 
     /// Folds integer address operations and composes casts without changing width or signedness.
@@ -7217,6 +7488,16 @@ impl Module {
                         }
                         CseScope::LocalPressureOps => {
                             class == Effect::Reads || self.is_pressure_local_op(i)
+                        }
+                        CseScope::MaterialTables => {
+                            // Only entered for expressions already proven unchanging.
+                            // Preserve local treatment of constant loads and other
+                            // reads. Keep the existing index-kind and dominance tests.
+                            (class == Effect::Reads || self.is_pressure_local_op(i))
+                                && !matches!(self.insts[i as usize].op, Op::Bin(..))
+                                && !self.is_host_table_or_extract(i)
+                                && self.call_args(V::Inst(i), "dx.op.createHandleFromHeap").is_none()
+                                && self.call_args(V::Inst(i), "dx.op.annotateHandle").is_none()
                         }
                         CseScope::AllBlockLocal => true,
                     };
@@ -11684,6 +11965,299 @@ impl Module {
         true
     }
 
+    /// Reuse an already extracted scalar from a constant buffer in the
+    /// classified gather and high-coverage material programs. Use exact
+    /// SSA handles, typed constant rows and component indices. Do not
+    /// hoist a load into an arm that did not previously execute it.
+    fn share_nearby_constant_lanes(&mut self) {
+        if self.blocks.is_empty()
+            || !matches!(crate::emit::by_hash::current_hash(),
+                0x915e_d81e_a580_a276 | 0xd4f7_cbbb_f181_e452)
+            || !crate::emit::lower::host_nvidia()
+        {
+            return;
+        }
+        let tree = self.dominator_tree();
+        let mut repl = vec![None; self.insts.len()];
+        let mut seen = FxHashMap::default();
+        let mut changed = false;
+        let mut pos = 0usize;
+        for &block in &tree.order {
+            for &id in &self.blocks[block].body {
+                pos += 1;
+                let Op::Extract(V::Inst(row), lane) = self.insts[id as usize].op else {
+                    continue;
+                };
+                if !self.is_const_cbuf_load(row) {
+                    continue;
+                }
+                let Op::Call(func, args) = &self.insts[row as usize].op else {
+                    continue;
+                };
+                let &[_, handle, index] = args.as_slice() else { continue };
+                let key = (*func, handle, index, lane);
+                // Bound the live range on programs with high register pressure.
+                if let Some(&(parent, earlier, at)) = seen.get(&key)
+                    && pos - at <= 256
+                    && Self::dominates(&tree.idom, parent, block)
+                {
+                    repl[id as usize] = Some(V::Inst(earlier));
+                    changed = true;
+                } else {
+                    seen.insert(key, (block, id, pos));
+                }
+            }
+        }
+        if changed {
+            self.rewrite_values(&repl);
+            self.drop_dead();
+        }
+    }
+
+    /// Fold the shared byte bias into the base once for a group of reads.
+    /// (base + constant) + bias == (base + bias) + constant modulo 2^32.
+    /// Do not cross UMin, alignment masks, branches or resource reads.
+    fn share_vehicle_offsets(&mut self) {
+        if !self.pixel_stage
+            || !matches!(
+                crate::emit::by_hash::current_hash(),
+                0x19ac_d330_dacc_8f32 | 0x11f0_5e25_425b_af60
+                    | 0xfb93_cb23_cbe5_8dc0 | 0x3b8e_20bf_bc47_af72
+                    | 0x2af1_5279_e972_b948 | 0xd4f7_cbbb_f181_e452
+            )
+            || !crate::emit::lower::host_nvidia()
+        {
+            return;
+        }
+        let uses = self.instruction_uses();
+        let mut changed = false;
+        for b in 0..self.blocks.len() {
+            if self.blocks[b].body.len() < 6 {
+                continue;
+            }
+            let mut candidates = HashMap::new();
+            let mut counts = HashMap::new();
+            for &id in &self.blocks[b].body {
+                let Op::Call(f, args) = &self.insts[id as usize].op else {
+                    continue;
+                };
+                if !self.funcs[*f as usize]
+                    .name
+                    .starts_with("dx.op.rawBufferLoad.")
+                {
+                    continue;
+                }
+                let Some(&V::Inst(addr)) = args.get(2) else {
+                    continue;
+                };
+                if uses[addr as usize] != 1 {
+                    continue;
+                }
+                let Op::Bin(Bin::Add, a, c) = self.insts[addr as usize].op else {
+                    continue;
+                };
+                for (offset, bias) in [(a, c), (c, a)] {
+                    let V::Inst(inner) = offset else { continue };
+                    let Op::Bin(Bin::Add, base, imm) = self.insts[inner as usize].op else {
+                        continue;
+                    };
+                    if uses[inner as usize] == 1
+                        && matches!(self.int_k(imm), Some((32, _)))
+                        && self.int_k(bias).is_none()
+                    {
+                        candidates.insert(addr, ((base, bias), imm));
+                        *counts.entry((base, bias)).or_insert(0usize) += 1;
+                        break;
+                    }
+                }
+            }
+            if !counts.values().any(|&count| count > 1) {
+                continue;
+            }
+            let mut shared = HashMap::new();
+            for id in std::mem::take(&mut self.blocks[b].body) {
+                if let Some(&(pair, imm)) = candidates.get(&id)
+                    && counts[&pair] > 1
+                {
+                    let base = *shared
+                        .entry(pair)
+                        .or_insert_with(|| self.bin(b, Bin::Add, pair.0, pair.1));
+                    self.insts[id as usize].op = Op::Bin(Bin::Add, base, imm);
+                    changed = true;
+                }
+                self.blocks[b].body.push(id);
+            }
+        }
+        if changed {
+            self.drop_dead();
+        }
+    }
+
+    /// OctaSLOD uses a console waterfall to turn each lane's texture into
+    /// a wave-uniform handle. These two variants start with *all* lanes
+    /// pending. Each only commits the packed sample when its own key wins.
+    /// DXIL can express this directly, including the non-uniform handle bit.
+    /// Never apply this to masked entries, samplers or arbitrary waterfalls.
+    fn direct_octa_samples(&mut self) {
+        if !self.pixel_stage
+            || !matches!(
+                crate::emit::by_hash::current_hash(),
+                0x59b1_ba49_4f18_c894 | 0xb8ca_32a6_899b_87fb
+            )
+            || !crate::emit::lower::host_nvidia()
+        {
+            return;
+        }
+        let effects = self.effects();
+        let mut edits = Vec::new();
+        for (h, block) in self.blocks.iter().enumerate() {
+            let Some(Term::CondBr(_, back, exit)) = block.term else {
+                continue;
+            };
+            if back != h || exit == h || block.phis.len() != 4 {
+                continue;
+            }
+            let mut initial = Vec::new();
+            let mut pending = None;
+            let mut output = Vec::new();
+            let mut counter = false;
+            for &id in &block.phis {
+                let Op::Phi(arms) = &self.insts[id as usize].op else {
+                    return;
+                };
+                if arms.len() != 2 {
+                    return;
+                }
+                let Some(&(start, _)) = arms.iter().find(|a| a.1 != h) else {
+                    return;
+                };
+                let Some(&(next, _)) = arms.iter().find(|a| a.1 == h) else {
+                    return;
+                };
+                initial.push((id, start));
+                match self.op_of(next) {
+                    Some(&Op::Bin(Bin::Add, i, one))
+                        if i == V::Inst(id)
+                            && self.int_k(start) == Some((32, 0))
+                            && self.int_k(one) == Some((32, 1)) =>
+                    {
+                        counter = true
+                    }
+                    Some(&Op::Bin(Bin::Xor, mask, one))
+                        if self.int_k(start) == Some((1, 1)) && self.int_k(one) == Some((1, 1)) =>
+                    {
+                        pending = Some((V::Inst(id), mask))
+                    }
+                    Some(&Op::Select(cond, value, old)) if old == V::Inst(id) => {
+                        let V::Inst(update) = next else { return };
+                        output.push((update, cond, value));
+                    }
+                    _ => return,
+                }
+            }
+            let Some((active, mask)) = pending else {
+                return;
+            };
+            if !counter || output.len() != 2 || output.iter().any(|o| o.1 != mask) {
+                return;
+            }
+            let Some(&Op::Bin(Bin::And, equal, p)) = self.op_of(mask) else {
+                return;
+            };
+            let Some(&Op::Cmp(pred::EQ, key, source)) = self.op_of(equal) else {
+                return;
+            };
+            let Some(&Op::Select(helper, local, broadcast)) = self.op_of(key) else {
+                return;
+            };
+            let Some(&Op::Select(any, indexed, first)) = self.op_of(broadcast) else {
+                return;
+            };
+            if active != p
+                || local != source
+                || self.wave_rlf_arg(first) != Some(source)
+                || self.call_args(helper, "dx.op.isHelperLane.i1").is_none()
+                || self
+                    .call_args(any, "dx.op.waveAnyTrue")
+                    .and_then(|a| a.get(1))
+                    != Some(&active)
+                || self
+                    .call_args(indexed, "dx.op.waveReadLaneAt.i32")
+                    .and_then(|a| a.get(1))
+                    != Some(&source)
+            {
+                return;
+            }
+            let mut heap = None;
+            let mut samples = 0;
+            for &id in &block.body {
+                if matches!(self.class(&effects, id), Effect::Writes) {
+                    return;
+                }
+                let v = V::Inst(id);
+                if self.call_args(v, "dx.op.sample.f32").is_some() {
+                    samples += 1;
+                }
+                if let Some(args) = self.call_args(v, "dx.op.createHandleFromHeap") {
+                    let &[_, index, sampler, _] = args else {
+                        return;
+                    };
+                    let Some(&[op, shifted, _]) = self.call_args(index, "dx.op.binary.i32") else {
+                        return;
+                    };
+                    let Some(&Op::Bin(Bin::LShr, base, bits)) = self.op_of(shifted) else {
+                        return;
+                    };
+                    if heap.is_some()
+                        || self.int_k(sampler) != Some((1, 0))
+                        || self.int_k(op) != Some((32, 40))
+                        || base != key
+                        || self.int_k(bits) != Some((32, 5))
+                    {
+                        return;
+                    }
+                    heap = Some(id);
+                }
+            }
+            let (Some(handle), V::Inst(selected)) = (heap, key) else {
+                return;
+            };
+            if samples != 1 {
+                return;
+            }
+            initial.push((selected, source));
+            initial.extend(output.into_iter().map(|(id, _, value)| (id, value)));
+            edits.push((h, exit, handle, initial));
+        }
+        // Match all three reads before changing anything. Retain the heap
+        // bounds clamp, sampler, coordinates, derivatives and half packing.
+        if edits.len() != 3 {
+            return;
+        }
+        let nonuniform = self.bool(true);
+        let mut repl = vec![None; self.insts.len()];
+        for (h, exit, handle, replacements) in edits {
+            if let Op::Call(_, args) = &mut self.insts[handle as usize].op {
+                args[3] = nonuniform;
+            }
+            for (id, value) in replacements {
+                repl[id as usize] = Some(value);
+            }
+            self.blocks[h].phis.clear();
+            self.blocks[h].term = Some(Term::Br(exit));
+        }
+        for inst in &mut self.insts {
+            map_operands(&mut inst.op, |v| resolve(&repl, v));
+        }
+        for block in &mut self.blocks {
+            if let Some(Term::CondBr(c, t, f)) = block.term {
+                block.term = Some(Term::CondBr(resolve(&repl, c), t, f));
+            }
+        }
+        self.drop_dead();
+        self.merge_linear_blocks();
+    }
+
     fn wave_rlf_arg(&self, v: V) -> Option<V> {
         let V::Inst(id) = v else { return None };
         let Op::Call(f, args) = &self.insts[id as usize].op else {
@@ -13800,6 +14374,145 @@ mod tests {
             }
             let special = calls(&s.m, block, "dx.op.isSpecialFloat.f32");
             assert_eq!(special.is_empty(), !native);
+        }
+    }
+
+    #[test]
+    fn register_address_uses_low_dword_without_touching_high_inputs() {
+        let mut s = Shader::new(false);
+        let b = s.entry;
+        let ty = s.m.int(64);
+        let a = s.m.global("lo", s.t.i32, 3);
+        let c = s.m.global("hi", s.t.i32, 3);
+        let x = s.m.load(b, a);
+        let y = s.m.load(b, c);
+        let lo = s.m.cast(b, Cast::ZExt, x, ty);
+        let hi = s.m.cast(b, Cast::ZExt, y, ty);
+        for n in [1, 2, 4, 17, 31, 32] {
+            for by in [31, 32, 44] {
+                let split = s.m.int_const(ty, by);
+                let h = s.m.bin(b, Bin::Shl, hi, split);
+                let pair = s.m.bin(b, Bin::Or, h, lo);
+                let shift = s.m.int_const(ty, n);
+                let shifted = s.m.bin(b, Bin::Shl, pair, shift);
+                let right = s.m.bin(b, Bin::LShr, pair, shift);
+                assert!(s.m.local_dword_shift(right).is_none());
+                let folded = s.m.local_dword_shift(shifted);
+                if n >= 32 || by < 32 {
+                    assert!(folded.is_none());
+                } else {
+                    assert!(matches!(folded, Some(Op::Bin(Bin::Shl, v, k))
+                        if v == x && s.m.int_k(k) == Some((32, n as u64))));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn field_sharing_observes_dominance_and_memory_boundaries() {
+        let mut s = Shader::new(false);
+        let b = s.entry;
+        let yes = s.m.new_block();
+        let no = s.m.new_block();
+        let end = s.m.new_block();
+        let ptr = s.m.global("data", s.t.i32, 3);
+        let x = s.m.load(b, ptr);
+        let n = s.m.i32(12);
+        let y = s.m.bin(b, Bin::LShr, x, n);
+        let zero = s.m.i32(0);
+        let test = s.m.cmp(b, pred::NE, x, zero);
+        s.m.terminate(b, Term::CondBr(test, yes, no));
+        let mut arms = Vec::new();
+        for block in [yes, no] {
+            let again = s.m.bin(block, Bin::LShr, x, n);
+            let masked = s.m.bin(block, Bin::And, again, n);
+            arms.push(masked);
+            s.m.store(block, ptr, masked);
+            s.m.terminate(block, Term::Br(end));
+        }
+        let fresh = s.m.load(end, ptr);
+        let other = s.m.bin(end, Bin::LShr, fresh, n);
+        for _ in 0..64 {
+            s.m.store(end, ptr, other);
+        }
+        s.m.terminate(end, Term::Ret);
+        s.m.share_integer_fields();
+        for (i, block) in [yes, no].into_iter().enumerate() {
+            assert!(matches!(instruction(&s.m, arms[i]), Op::Bin(Bin::And, v, _) if *v == y));
+            assert!(s.m.blocks[block].body.iter().any(|&v| V::Inst(v) == arms[i]));
+        }
+        assert!(matches!(instruction(&s.m, other), Op::Bin(Bin::LShr, v, _) if *v == fresh));
+    }
+
+    #[test]
+    fn packed_register_finite_half_literals_preserve_signed_zero_and_subnormals() {
+        for h in 0..=u16::MAX {
+            let got = Module::finite_half_bits(h);
+            let exponent = (h >> 10) & 31;
+            if exponent == 31 {
+                assert_eq!(got, None);
+                continue;
+            }
+            let frac = f32::from(h & 1023) / 1024.0;
+            let number = if exponent == 0 {
+                frac / 16384.0
+            } else {
+                (1.0 + frac) * 2.0_f32.powi(i32::from(exponent) - 15)
+            };
+            let value = if h & 0x8000 == 0 { number } else { -number };
+            assert_eq!(got, Some(value.to_bits()), "half {h:#06x}");
+        }
+    }
+
+    #[test]
+    fn packed_register_live_word_and_overlapping_fields_survive() {
+        for shift in 1..32u32 {
+            for op in [Bin::Or, Bin::Xor] {
+                let mut s = Shader::new(false);
+                let b = s.entry;
+                let ptr = s.m.global("bits", s.t.i32, 3);
+                let x = s.m.load(b, ptr);
+                let n = s.m.i32(shift);
+                let k = s.m.i32((1u32 << shift) - 1);
+                let seed = s.m.i32(0x754c_31a9);
+                let y = s.m.bin(b, Bin::Xor, x, seed);
+                let lo = s.m.bin(b, Bin::And, y, k);
+                let hi = s.m.bin(b, Bin::Shl, x, n);
+                let word = s.m.bin(b, op, lo, hi);
+                let mask = s.m.bin(b, Bin::And, word, k);
+                let high = s.m.bin(b, Bin::LShr, word, n);
+                let moved = s.m.bin(b, Bin::Shl, word, n);
+                let overlap = s.m.bin(b, op, hi, y);
+                let mixed = s.m.bin(b, Bin::LShr, overlap, n);
+                for v in [word, mask, high, moved, mixed] {
+                    s.m.store(b, ptr, v);
+                }
+                s.m.terminate(b, Term::Ret);
+                s.m.trim_packed_registers();
+                let stores = s.m.blocks[b].body.iter().filter_map(|&i| {
+                    match s.m.insts[i as usize].op {
+                        Op::Store(_, v) => Some(v),
+                        _ => None,
+                    }
+                }).collect::<Vec<_>>();
+                assert_eq!(stores.len(), 5);
+                assert_eq!(stores[0], word);
+                assert!(matches!(instruction(&s.m, stores[2]), Op::Bin(Bin::And, v, _) if *v == x));
+                let mut input = 0u32;
+                for _ in 0..513 {
+                    let y = input ^ 0x754c_31a9;
+                    let top = input << shift;
+                    let bottom = y & ((1u32 << shift) - 1);
+                    let packed = top | bottom;
+                    let mixed = if op == Bin::Xor { top ^ y } else { top | y };
+                    for (&v, expected) in stores.iter().zip([
+                        packed, bottom, packed >> shift, packed << shift, mixed >> shift,
+                    ]) {
+                        assert_eq!(eval_integer(&s.m, v, input), expected, "{op:?} {shift}");
+                    }
+                    input = input.wrapping_mul(1664525).wrapping_add(1013904223);
+                }
+            }
         }
     }
 

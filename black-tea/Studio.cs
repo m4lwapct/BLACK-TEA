@@ -14,7 +14,7 @@ public partial class MainWindow
     int section;
     static readonly string[] Hints=[
         "","","","",
-        "Choose a console profile, game language and content you own.",
+        "Choose the game language and content you own.",
         "Live settings can change in F10. Reset rebuilds render targets during play.",
         "Adjust visibility, traffic, camera and lighting. Restart settings apply on launch.",
         "PlayStation input, haptics and adaptive triggers. SDL requires SDL3.dll.",
@@ -112,10 +112,12 @@ public partial class MainWindow
         var saved=Profile.Read(Profile.SettingPath(prefs,configHome));
         foreach(string key in fields)
         {
+            if(gpu.IsAmd && key is "neural_rendering" or "neural_rendering_scale" or "ray_reconstruction" or "reflex" or "frame_warp" or "frame_warp_reach")continue;
+            if(prefs.ReducedRt && key=="ray_reconstruction")continue;
             var def=Profile.Catalog.Single(o=>o.Key==key);
             string current=effective.GetValueOrDefault(key,saved.GetValueOrDefault(key,"default"));
-            PickRow(key=="panel_scale"?"F9   /   Display size":def.Label,def.Help.Replace("vodka.exe","the core").Replace("Get Runtimes in System.","See System & logs."),
-                ["default",..(key=="frame_generation"?def.Values.Take(prefs.MaxFG(gpu)):def.Values)],current,v=>prefs=Profile.WithValue(prefs,key,v),def.Timing);
+            PickRow(key=="panel_scale"?"F9   /   Display size":def.Label,gpu.IsAmd && key=="frame_generation" && prefs.Generator=="xess"?"Requested XeSS ceiling. Radeon currently supports up to 2x. Check Diagnostics for measured output.":def.Help.Replace("vodka.exe","the core").Replace("Get Runtimes in System.","See System & logs."),
+                gpu.IsAmd && key is "upscaler" or "frame_generator" ? def.Values.Where(v=>v!="dlss").ToArray() : ["default",..(key=="frame_generation"?def.Values.Take(prefs.MaxFG(gpu)):def.Values)],current,v=>prefs=Profile.WithValue(prefs,key,v),def.Timing);
         }
     }
 
@@ -186,7 +188,6 @@ public partial class MainWindow
         switch(section)
         {
             case 4:
-                LaunchRow("console","Console profile","Series S uses less memory. Series X favors detail. Auto follows the graphics preset.","Auto|Series S|Series X");
                 PickRow("Output resolution","Includes ultrawide and 16:10 modes.",Profile.Catalog.First(o=>o.Key=="resolution").Values,prefs.Resolution,v=>{
                     int i=Array.IndexOf(Preferences.Sizes,v);
                     prefs=i<0?prefs.SetOption("output",v):prefs.SetOption("output","") with {Size=i};
@@ -202,11 +203,19 @@ public partial class MainWindow
                 LaunchRow("rainFix","Rain fix","Restore free-roam rainfall. The F10 override takes precedence.");
                 Picture(Video);break;
             case 5:
+                if(gpu.IsAmd)
+                    PickRow("FSR edge control","Gentle limits FSR sharpening to 0.2 and adjusts eligible material mips at lower render scales. Manual uses your original settings.",
+                        ["Gentle","Manual"],prefs.EdgeControl(gpu)?"Gentle":"Manual",v=>prefs=prefs.SetOption("fsrEdges",v=="Manual"?v:""),"Restart");
                 Picture(Upscale);
+                if(gpu.IsAmd)break;
                 LaunchRow("dlssPreset","DLSS model preset","Auto uses the default model.","Auto|M|L|K|J|E|D|C|B|A");
                 LaunchRow("dlssInt8","DLSS INT8","Requires the optional INT8 package. Replaces the MFG plug-in.","Off|auto-precision|auto-performance|m-int8|m-perf|l-int8|l-perf");
                 break;
-            case 6:Picture(World);break;
+            case 6:
+                PickRow("Scene ray tracing","Reduced keeps scene lighting and disables distant light RT shadows and Ray Reconstruction. Replaces RC10 Off. Requires DXR 1.1.",
+                    ["Hardware","Reduced"],prefs.ReducedRt?"Reduced":"Hardware",v=>prefs=prefs.SetOption("sceneRt",v=="Reduced"?v:""),"Restart");
+                LaunchRow("rawReflections","RAW reflections","Skip the spatial reflection filter. Keeps temporal history. More fine detail may also reveal noise.");
+                Picture(World);break;
             case 7:
                 LaunchRow("dsInput","PlayStation input","Choose the input backend.","Auto|native|sdl");
                 LaunchRow("dsTriggers","Adaptive triggers","Use supported DualSense triggers.","Auto|Off");
@@ -250,7 +259,7 @@ public partial class MainWindow
             case 9:
                 ButtonRow("F9   /   Frame display","Select the startup view, corner, size and in-game colors.","Open frame display",()=>ShowPage(15));
                 LaunchRow("alias","Shared GPU memory","Reuse compatible render targets on cards up to 12 GB. Off can help diagnose artifacts.","Auto|On|Off");
-                LaunchRow("asyncCompute","Async compute","Recovery always disables this queue.","Auto|Off");
+                LaunchRow("asyncCompute","Async compute",gpu.IsAmd?"Auto checks physical CPU cores. Recovery always disables overlap.":"Recovery always disables this queue.",gpu.IsAmd?"Auto|On|Off":"Auto|Off");
                 LaunchRow("subrenderWorkers","Rendering threads","Let the core choose or set the worker count.","Auto|5|6|7|8");
                 LaunchRow("lazyPipelines","Lazy compilation","Shorten startup at the risk of hitches or missing draws.");
                 PickRow("Shader preparation","Fast translates shaders only. Full includes additional pipelines.",["balanced","fast","full"],prefs.FullPrep?"full":prefs.Pick("prepareMode","balanced"),
@@ -271,9 +280,9 @@ public partial class MainWindow
                 FolderOption("modsDir","Custom mods directory",mods);
                 FolderOption("dataDir","Storage parent for saves and settings",prefs.DataAt(Preferences.Home),true);
                 FolderOption("cacheDir","Storage parent for local cache",prefs.CacheAt(Preferences.Home),true);
-                FolderOption("shaderReplace","Shader replacements",Path.Combine(Engine.Bin,"shader-replace"));
+                FolderOption("shaderReplace","Shader replacements",Engine.Replacements(gpu));
                 FileOption("larpExe","Matching BLACK-TEA core","Core|black-tea-core.exe");
-                FileOption("mfgUnlocker","MFG library (verified version)","MFG plug-in|*.dll");
+                if(!gpu.IsAmd)FileOption("mfgUnlocker","MFG library (verified version)","MFG plug-in|*.dll");
                 ButtonRow("Restore default paths","Existing files stay in place. Custom storage is disconnected.","Reset paths",()=>{
                     if(!Confirm("Return to the default local storage and mod paths?"))return;
                     var p=prefs;
@@ -293,11 +302,12 @@ public partial class MainWindow
             case 12:
                 ButtonRow("Local save backup","Export a verified, timestamped copy of your current slots.","Export saves",Export);
                 ButtonRow("Graphics files","Check game files, runtime packages and D3D12 device features.","Verify installation",()=>Verify_Click(Verify,new RoutedEventArgs()));
-                ButtonRow("NVIDIA shader profile","Request the core's per-application shader heap setting. Changes the NVIDIA driver profile.","Apply profile",()=>RunTool("nvprofile"));
-                PickRow("Graphics package","Choose a runtime to install into the BLACK-TEA application directory.",RuntimeIds,package,v=>package=v);
+                if(!gpu.IsAmd)ButtonRow("NVIDIA shader profile","Request the core's per-application shader heap setting. Changes the NVIDIA driver profile.","Apply profile",()=>RunTool("nvprofile"));
+                PickRow("Graphics package","Choose a runtime to install into the BLACK-TEA application directory.",gpu.IsAmd?["D3D12","FSR","XeSS","SDL3"]:RuntimeIds,package,v=>package=v);
                 ButtonRow("Install package","Downloads from the publisher. Existing files in this package may be replaced.","Install selected",()=>RunTool(package));
                 ButtonRow("Runtime installer","Open the included PowerShell script folder. See README for package options.","Open scripts",()=>Reveal(Path.Combine(Engine.Bin,"scripts")));
                 ButtonRow("Game preferences",Profile.SettingPath(prefs,Preferences.Home),"Open folder",()=>Reveal(Path.GetDirectoryName(Profile.SettingPath(prefs,Preferences.Home))!));
+                ButtonRow("Shader cleanup","Review and clear old BLACK-TEA and VODKA cache entries.","Clear shaders",ManageCache);
                 ButtonRow("Shader cache",prefs.CacheAt(Preferences.Home),"Open local cache",()=>Reveal(prefs.CacheAt(Preferences.Home)));
                 ButtonRow("Log viewer","Filter errors, warnings and frame statistics in a local log.","Read a log",ViewLog);
                 ButtonRow("Session archive","Logs can contain personal paths. Check them before sharing.","Open logs",()=>Logs_Click(this,new RoutedEventArgs()));
@@ -366,7 +376,7 @@ public partial class MainWindow
             else
             {
                 string script=Path.Combine(Engine.Bin,@"scripts\get-runtimes.ps1");
-                if(!RuntimeIds.Contains(tool) || !Engine.Valid(script,"BA11AD8E0DF025809F53A8430F3A46BA0D16D83BB72892432857B888B22389D2"))
+                if(!RuntimeIds.Contains(tool) || !Engine.Valid(script,"72B85C468DC4A3F493D47729E3F704D41AD5B4A0ABCAD4F61E82AFB0BBA5C3BE"))
                     throw new IOException("The included runtime installer is missing or has changed.");
                 info.FileName=Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe");
                 foreach(var arg in new[]{"-NoProfile","-NonInteractive","-File",script,"-Destination",Path.TrimEndingDirectorySeparator(Engine.Bin),"-Components",tool})info.ArgumentList.Add(arg);

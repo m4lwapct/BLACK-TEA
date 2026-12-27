@@ -57,7 +57,11 @@ static class Fixture {
         Preview(wizard,"progress.png");
         string user=Path.Combine(root,"BLACK-TEA","data","save.dat");
         Directory.CreateDirectory(Path.GetDirectoryName(user));File.WriteAllText(user,"progress");
+        var parent=Path.Combine(root,"Test Library");
+        Product.ChooseRoot(parent);
         var old=Product.Root;
+        Product.ChooseRoot(old);
+        Check(Product.Root==Path.Combine(parent,Product.Id) && Install.Uninstaller==Path.Combine(old,Product.RemoveExe),"custom path with spaces and no nested folder");
         Directory.CreateDirectory(old);
         string extra=Path.Combine(old,"user-mod.txt");
         File.WriteAllText(extra,"keep");
@@ -68,7 +72,7 @@ static class Fixture {
         Check(note==null,"shortcuts created: "+note);
         Check(File.Exists(Product.Start)&&File.Exists(Product.Desktop),"desktop and Start menu");
         var manifest=Product.Manifest("release");
-        Check(manifest.Count==204&&manifest.All(x=>Product.Matches(Product.Resolve(old,x.Key),x.Value)),"204 installed files verified");
+        Check(manifest.Count==387&&manifest.All(x=>Product.Matches(Product.Resolve(old,x.Key),x.Value)),"387 installed files verified");
         Check(Product.Matches(Install.Uninstaller,Build.RemoveHash),"uninstaller verified");
         File.WriteAllText(extra,"keep");
         File.WriteAllText(Product.Target,"older launcher");

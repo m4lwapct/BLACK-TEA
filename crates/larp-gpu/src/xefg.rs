@@ -132,6 +132,8 @@ struct Api {
     tag_constants: unsafe extern "C" fn(Handle, u32, *const FrameConstants) -> i32,
     set_present_id: unsafe extern "C" fn(Handle, u32) -> i32,
     last_status: unsafe extern "C" fn(Handle, *mut PresentStatus) -> i32,
+    destroy: unsafe extern "C" fn(Handle) -> i32,
+    xell_destroy: unsafe extern "C" fn(Handle) -> i32,
     xell_create: unsafe extern "C" fn(*mut c_void, *mut Handle) -> i32,
     xell_sleep_mode: unsafe extern "C" fn(Handle, *const SleepParams) -> i32,
     xell_sleep: unsafe extern "C" fn(Handle, u32) -> i32,
@@ -252,6 +254,8 @@ fn load() -> Result<Api, String> {
         tag_constants: f!(fg, c"xefgSwapChainTagFrameConstants"),
         set_present_id: f!(fg, c"xefgSwapChainSetPresentId"),
         last_status: f!(fg, c"xefgSwapChainGetLastPresentStatus"),
+        destroy: f!(fg, c"xefgSwapChainDestroy"),
+        xell_destroy: f!(xell, c"xellDestroyContext"),
         xell_create: f!(xell, c"xellD3D12CreateContext"),
         xell_sleep_mode: f!(xell, c"xellSetSleepMode"),
         xell_sleep: f!(xell, c"xellSleep"),
@@ -372,6 +376,23 @@ fn held() -> std::sync::MutexGuard<'static, Option<Running>> {
     RUNNING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+// Request only a count the runtime reports. A rejected request steps down
+// to the next supported count without recreating the swap chain.
+fn select_count(request: u32, limit: u32, mut accept: impl FnMut(u32) -> bool) -> u32 {
+    let count = request.saturating_sub(1).min(limit).min(3);
+    (1..=count).rev().find(|&n| accept(n)).unwrap_or(0)
+}
+
+#[test]
+fn xess_respects_device_limit_and_retries_rejections() {
+    assert_eq!(select_count(4, 1, |n| n == 1), 1);
+    assert_eq!(select_count(4, 3, |n| n <= 2), 2);
+    assert_eq!(select_count(3, 3, |_| true), 2);
+    assert_eq!(select_count(4, 3, |_| true), 3);
+    assert_eq!(select_count(4, 0, |_| panic!()), 0);
+    assert_eq!(select_count(2, 1, |_| false), 0);
+}
+
 /// Intel's proxy swap chain for `hwnd` in place of a plain one, when XeSS FG is asked for; `None` (asked for or
 /// not) leaves the plain one to the caller. Depth inverted, motion vectors at render size without jitter: the
 /// title's; a frame of another kind is presented without generation.
@@ -395,11 +416,35 @@ pub(crate) fn swap_chain(
     // SAFETY: a made XeLL context. Latency reduction on (`bLowLatencyMode`, bit 0): Intel's swap chain generates
     // nothing while it is off ("Frame generation will be disabled if XeLL is not initialized and enabled",
     // xess_fg_developer_guide); each frame id is first given to `xellSleep` ([`sleep`]).
-    unsafe { (api.xell_sleep_mode)(xell, &SleepParams { minimum_interval_us: 0, bits: 1 }) };
+    let latency = unsafe { (api.xell_sleep_mode)(xell, &SleepParams { minimum_interval_us: 0, bits: 1 }) };
+    // Only failed initialization owns these handles here. On success the
+    // running proxy retains both contexts through the application's presents.
+    struct Pending<'a>(&'a Api, Handle, Handle);
+    impl Drop for Pending<'_> {
+        fn drop(&mut self) {
+            // SAFETY: no outstanding swap chain references or GPU work.
+            unsafe {
+                if !self.2.is_null() { (self.0.destroy)(self.2); }
+                (self.0.xell_destroy)(self.1);
+            }
+        }
+    }
+    let mut pending = Pending(api, xell, null_mut());
+    if latency != SUCCESS {
+        tracing::warn!(latency, "XeSS frame generation: XeLL low latency unavailable; using normal presentation");
+        return None;
+    }
     let mut fg = null_mut();
     // SAFETY: as above.
     if unsafe { (api.create)(device.as_raw(), &mut fg) } != SUCCESS || fg.is_null() {
         tracing::warn!("XeSS frame generation: not supported on this device; presenting without it");
+        return None;
+    }
+    pending.2 = fg;
+    // SAFETY: both contexts were created on the same live device.
+    let latency = unsafe { (api.set_latency)(fg, xell) };
+    if latency != SUCCESS {
+        tracing::warn!(latency, "XeSS frame generation: XeLL attachment failed; using normal presentation");
         return None;
     }
     let flags = INIT_INVERTED_DEPTH;
@@ -422,7 +467,6 @@ pub(crate) fn swap_chain(
     // SAFETY: live handles; the description, factory and queue outlive the call.
     let code = unsafe {
         (api.set_logging)(fg, LOG_WARNING, log, null_mut());
-        (api.set_latency)(fg, xell);
         let code = (api.init_from_desc)(fg, hwnd, desc, null(), queue.as_raw(), factory.as_raw(), &params);
         if code == SUCCESS { (api.swap_chain_ptr)(fg, &IDXGISwapChain4::IID, &mut chain) } else { code }
     };
@@ -432,25 +476,13 @@ pub(crate) fn swap_chain(
     }
     let mut props = Properties::default();
     // SAFETY: a made context and room for the answer.
-    unsafe { (api.properties)(fg, &mut props) };
-    let interpolated = (asked() - 1).min(props.max_supported_interpolations.max(1));
-    let most = props.max_supported_interpolations.saturating_add(1);
-    let actual = interpolated.saturating_add(1);
-    if asked() > most {
-        CAPPED_TO.store(actual, Relaxed);
-        tracing::warn!(
-            asked = asked(),
-            most,
-            "XeSS frame generation: requested {}x, but Intel libxess_fg caps non-Intel GPUs at {}x (3x/4x require Intel Arc); running at {}x",
-            asked(),
-            most,
-            actual,
-        );
-    } else {
-        CAPPED_TO.store(0, Relaxed);
-    }
-    // SAFETY: as above.
-    unsafe { (api.set_interpolated)(fg, interpolated) };
+    let properties = unsafe { (api.properties)(fg, &mut props) };
+    let limit = if properties == SUCCESS { props.max_supported_interpolations } else { 1 };
+    let most = limit.saturating_add(1);
+    let interpolated = select_count(asked(), limit, |n| {
+        // SAFETY: this live context owns the proxy, before its first present.
+        unsafe { (api.set_interpolated)(fg, n) == SUCCESS }
+    });
     // SAFETY: the SDK hands out an IDXGISwapChain4 with a reference for us.
     let swap_chain: IDXGISwapChain3 = match unsafe { IDXGISwapChain4::from_raw(chain) }.cast() {
         Ok(sc) => sc,
@@ -459,14 +491,21 @@ pub(crate) fn swap_chain(
             return None;
         }
     };
+    if interpolated == 0 {
+        tracing::warn!(properties, "XeSS frame generation: no multiplier accepted; using normal presentation");
+        return None;
+    }
+    let actual = interpolated + 1;
+    CAPPED_TO.store(if asked() > actual { actual } else { 0 }, Relaxed);
+    std::mem::forget(pending);
     tracing::info!(
         version = VERSION.get().map_or("?", String::as_str),
         asked = asked(),
-        most = props.max_supported_interpolations.saturating_add(1),
+        most,
         multiplier = interpolated.saturating_add(1),
         "XeSS frame generation: its swap chain presents"
     );
-    *held() = Some(Running { fg, xell, id: 0, flags, enabled: false, tagged: false, slept: None, meter: Meter::new() });
+    *held() = Some(Running { fg, xell, id: 1, flags, enabled: false, tagged: false, slept: None, meter: Meter::new() });
     SHOWN_EACH.store(0, Relaxed);
     PRESENTS.store(true, Release);
     Some(swap_chain)
@@ -569,8 +608,8 @@ pub(crate) fn tag(
         // Some may have been tagged (recorded into the list) before the failure.
         return Some([input.depth, input.vectors]);
     }
-    r.tagged = true;
     set_enabled(api, r, true);
+    r.tagged = r.enabled;
     Some([input.depth, input.vectors])
 }
 
@@ -590,7 +629,15 @@ fn sleep(api: &Api, r: &mut Running) {
 fn set_enabled(api: &Api, r: &mut Running, on: bool) {
     if r.enabled != on {
         // SAFETY: a live context.
-        unsafe { (api.set_enabled)(r.fg, u32::from(on)) };
+        let code = unsafe { (api.set_enabled)(r.fg, u32::from(on)) };
+        if code != SUCCESS {
+            static LAST_ERROR: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+            if LAST_ERROR.swap(code, Relaxed) != code {
+                tracing::warn!(code, on, "XeSS frame generation: state change refused");
+            }
+            SHOWN_EACH.store(0, Relaxed);
+            return;
+        }
         r.enabled = on;
         if !on {
             r.meter.pauses += 1;
@@ -620,11 +667,16 @@ pub(crate) fn after_present() {
     let Some(api) = api() else { return };
     let mut status = PresentStatus::default();
     // SAFETY: live contexts and room for the answer.
-    unsafe {
+    let reported = unsafe {
         (api.xell_marker)(r.xell, r.id, XELL_PRESENT_END);
-        (api.last_status)(r.fg, &mut status);
+        (api.last_status)(r.fg, &mut status)
+    };
+    // Zero is reserved. A missing status is not evidence of interpolation.
+    r.id = r.id.wrapping_add(1).max(1);
+    if reported != SUCCESS || !r.enabled || !r.tagged || status.frame_gen_result < 0 {
+        status.frames_presented = 1;
+        if reported != SUCCESS { status.frame_gen_result = 0; }
     }
-    r.id = r.id.wrapping_add(1);
     r.meter.presented(status.frames_presented);
     // The next frame starts here on the presenting thread: XeLL's wait for it.
     sleep(api, r);
@@ -639,9 +691,14 @@ pub(crate) fn after_present() {
         return;
     }
     if status.frames_presented > 1 {
+        // The base Present is counted in host::presented. Account only for
+        // actual extra frames, including intervals with mixed 1x and 2x.
+        crate::overlay::perf::presented_more(u64::from(status.frames_presented - 1));
         if GENERATED.fetch_add(u64::from(status.frames_presented - 1), Relaxed) == 0 {
             tracing::info!(shown = status.frames_presented, "XeSS frame generation: generating");
         }
         SHOWN_EACH.store(status.frames_presented, Relaxed);
+    } else {
+        SHOWN_EACH.store(0, Relaxed);
     }
 }

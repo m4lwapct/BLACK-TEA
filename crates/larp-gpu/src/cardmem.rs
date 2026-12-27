@@ -617,6 +617,8 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
         window_refused = interval.refused,
         heaps_mb = mb(heaps),
         taken_mb = mb(taken),
+        deferred_scans = crate::mips::retention_stats().0,
+        kept_reuse = crate::mips::retention_stats().1,
         kept_mb = mb(crate::mips::kept_bytes()),
         moved,
         moved_mb = mb(moved_bytes),

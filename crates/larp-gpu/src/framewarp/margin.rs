@@ -466,6 +466,38 @@ fn target_slot<T>(slots: &[Option<Arc<T>>], matches: impl Fn(&T) -> bool) -> Opt
         })
 }
 
+// Both the loading worker and the first warp use the same device and PSO.
+// Keep descriptors and targets on the recording path under the engine lock.
+fn pipeline(device: &ID3D12Device) -> Option<Arc<Pass>> {
+    static READY: std::sync::OnceLock<Option<Arc<Pass>>> = std::sync::OnceLock::new();
+    READY.get_or_init(|| {
+        let start = std::time::Instant::now();
+        match Pass::new(device) {
+            Ok(pass) => {
+                tracing::info!(ms = start.elapsed().as_millis() as u64, "frame warp: edge pipeline ready");
+                Some(Arc::new(pass))
+            }
+            Err(error) => {
+                tracing::warn!(%error, "frame warp: edge shader unavailable, using original warp");
+                None
+            }
+        }
+    }).clone()
+}
+
+pub(super) fn prime(device: &ID3D12Device) {
+    let _ = pipeline(device);
+}
+
+#[test]
+#[ignore = "requires a D3D12 device"]
+fn hardware_margin_reuses_pipeline() {
+    let host = crate::host::host().unwrap();
+    let a = pipeline(&host.device).unwrap();
+    let b = pipeline(&host.device).unwrap();
+    assert!(Arc::ptr_eq(&a, &b));
+}
+
 impl Margin {
     fn disable(&mut self) {
         // No retry this session. Only in-flight guards need these now.
@@ -511,13 +543,10 @@ impl Margin {
             )?
         };
         if self.pass.is_none() {
-            match Pass::new(&host.device) {
-                Ok(pass) => self.pass = Some(Arc::new(pass)),
-                Err(error) => {
-                    tracing::warn!(%error, "frame warp: mirrored edge shader unavailable, using original warp");
-                    self.disable();
-                    return None;
-                }
+            self.pass = pipeline(&host.device);
+            if self.pass.is_none() {
+                self.disable();
+                return None;
             }
         }
         let pass = self.pass.as_ref()?;

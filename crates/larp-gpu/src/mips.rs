@@ -2506,6 +2506,7 @@ impl Store {
             self.kept.remove(&s.since);
             self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
             add(FROM_KEPT, 1);
+            KEPT_REUSE.fetch_add(1, Relaxed);
         } else {
             add(FROM_SHOWN, 1);
         }
@@ -2860,6 +2861,32 @@ struct SparseHeaps {
     pressure: Pressure,
 }
 
+static DEFERRED_SCANS: AtomicU64 = AtomicU64::new(0);
+static KEPT_REUSE: AtomicU64 = AtomicU64::new(0);
+pub(crate) fn retention_stats() -> (u64, u64) {
+    (DEFERRED_SCANS.load(Relaxed), KEPT_REUSE.load(Relaxed))
+}
+
+fn can_defer_compaction(f: crate::cardmem::Figures, level: u32, transitioning: bool) -> bool {
+    f.budget >= 10 << 30 && level == 0 && !transitioning
+        && f.target().saturating_sub(f.used) > f.reserve()
+}
+
+#[test]
+fn defer_only_at_idle_with_full_reserve() {
+    let mut f = crate::cardmem::Figures { budget: 10824 << 20, used: 9382 << 20, system: 0 };
+    assert!(can_defer_compaction(f, 0, false));
+    assert!(!can_defer_compaction(f, 1, false));
+    assert!(!can_defer_compaction(f, 0, true));
+    f.used = f.target() - f.reserve();
+    assert!(!can_defer_compaction(f, 0, false));
+    f.used = f.budget;
+    assert!(!can_defer_compaction(f, 0, false));
+    f.used = 0;
+    f.budget = 8 << 30;
+    assert!(!can_defer_compaction(f, 0, false));
+}
+
 fn movable_pools(pooled: u64, taken: u64, block: u64, destination_free: u64, over: bool) -> bool {
     destination_free != 0 && crate::texheap::compaction_wanted(pooled, taken, block, over)
 }
@@ -2874,6 +2901,18 @@ fn sparse_heaps() -> Option<SparseHeaps> {
     };
     let figures = crate::cardmem::figures().map(|f| (f, crate::cardmem::compaction_threshold(f)));
     let card_over = compaction_pressure(figures, always)?;
+    // RC 5 scanned at the copy placement threshold and evicted even recently
+    // cached textures on sparse pages. Defer background work only while the
+    // entire eviction reserve is intact. Explicit sync/always modes stay exact.
+    if current_compaction_mode() == CompactionMode::Worker
+        && kept_bytes() != 0
+        && figures.is_some_and(|(f, _)| can_defer_compaction(
+            f, crate::cardmem::pressure_level(), crate::dlss::transition::reserving(),
+        ))
+    {
+        DEFERRED_SCANS.fetch_add(1, Relaxed);
+        return None;
+    }
     let (ids, free) = crate::texheap::sparse(SPARSE_MILLI, COMPACT_HEAPS)?;
     if ids.is_empty() || free == 0 {
         return None;

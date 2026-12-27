@@ -424,8 +424,18 @@ static MFG_UNLOCKER_LOADED: std::sync::atomic::AtomicBool = std::sync::atomic::A
 /// Streamline refuses is still stepped down ([`stepped_down_max`]).
 /// `LARP_MFG_STREAMLINE_MOST=1` holds to Streamline's most anyway (#198).
 pub(crate) fn mfg_unlocker_loaded() -> bool {
+    static ALLOWED: OnceLock<bool> = OnceLock::new();
     MFG_UNLOCKER_LOADED.load(Relaxed)
-        && !matches!(std::env::var("LARP_MFG_STREAMLINE_MOST").as_deref().map(str::trim), Ok("1"))
+        && *ALLOWED.get_or_init(|| !matches!(std::env::var("LARP_MFG_STREAMLINE_MOST").as_deref().map(str::trim), Ok("1")))
+}
+
+/// Re-negotiate at the next normal present, never issue a second options
+/// call here. A second refusal restores the driver's accepted ceiling.
+pub(crate) fn retry_mfg_options() {
+    if mfg_unlocker_loaded() {
+        STEPPED_DOWN_MAX.store(0, Relaxed);
+        GIVEN.store(0, Relaxed);
+    }
 }
 
 fn dlss_int8_modes(value: &str) -> Result<Option<(&'static str, &'static str)>, ()> {

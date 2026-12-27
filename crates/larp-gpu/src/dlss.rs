@@ -146,7 +146,7 @@ pub fn render_pools_ready(width: u32, height: u32) {
     if BUDGETED_OUTPUT.set((width, height)).is_ok()
         && TAKEN.load(Relaxed) == NOT_TAKEN && SIZES.load(Relaxed) == 0
         && RESET_REQUEST.load(Relaxed) != 0
-        && let Some(scale) = dlss_mip_scale(selection(), None)
+        && let Some(scale) = early_mip_scale(selection(), None, crate::fsr::edge_control())
     {
         crate::mip_bias::set_scale(Some(scale));
     }
@@ -226,7 +226,7 @@ pub fn ask_scale(scale: f64) {
 pub fn reset_hooked(request: usize) {
     RESET_REQUEST.store(request, Relaxed);
     // Both upscaler hooks are installed and the title has not started.
-    if let Some(scale) = dlss_mip_scale(selection(), None) {
+    if let Some(scale) = early_mip_scale(selection(), None, crate::fsr::edge_control()) {
         crate::mip_bias::set_scale(Some(scale));
     }
 }
@@ -332,10 +332,11 @@ pub(crate) fn on() -> bool {
 }
 
 // Tequila 94e3ef8: the first samplers can precede the first dispatch.
-// Use only the selected, available DLSS backend and replace the provisional
-// scale as soon as the title sizes its targets (including tile rounding).
-fn dlss_mip_scale(selected: u64, measured: Option<f32>) -> Option<f32> {
-    (upscaler_of(selected) == DLSS)
+// FSR can create long-lived material samplers before its first dispatch.
+// Prefer the tile-aligned width as soon as the size hook supplies it.
+fn early_mip_scale(selected: u64, measured: Option<f32>, fsr_edges: bool) -> Option<f32> {
+    let backend = upscaler_of(selected);
+    (backend == DLSS || (backend == FSR && fsr_edges))
         .then(|| measured.unwrap_or_else(|| f32::from_bits(selected as u32)))
         .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
 }
@@ -343,6 +344,7 @@ fn dlss_mip_scale(selected: u64, measured: Option<f32>) -> Option<f32> {
 /// The title's frame reset is about to set its output and render size, the
 /// first thing it makes again: what is asked is taken from here on.
 pub fn resetting() {
+    crate::paired::history([0;4],false);
     SIZES.store(0, Relaxed);
     crate::slotfree::frame_reset();
     crate::rr::reset_guides(None);
@@ -394,7 +396,7 @@ pub fn render_size(width: i32, height: i32) -> (i32, i32) {
     let render = scaled_size(width, height, scale, upscaler_of(selected));
     // The size hook can be installed even if the mode hook failed.
     if width > 0 && render.0 > 0 && NOT_USED.get().is_none()
-        && let Some(scale) = dlss_mip_scale(selected, Some(render.0 as f32 / width as f32))
+        && let Some(scale) = early_mip_scale(selected, Some(render.0 as f32 / width as f32), crate::fsr::edge_control())
     {
         crate::mip_bias::set_scale(Some(scale));
     }
@@ -1682,6 +1684,38 @@ const MASK_OFFSET: usize = 0xD8;
 const MASK_STATE: usize = MASK_OFFSET + std::mem::offset_of!(crate::ffx::Resource, state);
 const _: () = assert!(MASK_STATE == 0x100);
 
+// FFX upscale resource 5 is the transparency/composition mask. It is
+// independent of resource 4 (reactivity). Do not manufacture an empty
+// texture if the title omitted this input. An alias could need a copy
+// from an input already transitioned earlier in this dispatch.
+const COMPOSITION: usize = MASK_OFFSET + size_of::<crate::ffx::Resource>();
+const _: () = assert!(COMPOSITION == 0x108 && COMPOSITION + size_of::<crate::ffx::Resource>() == 0x138);
+
+fn coverage_compatible(
+    desc: &windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC,
+    render: [u32; 2],
+) -> bool {
+    use windows::Win32::Graphics::Direct3D12::*;
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8_UNORM;
+    render[0] > 0 && render[1] > 0
+        && desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        && desc.Format == DXGI_FORMAT_R8_UNORM
+        && desc.Width == u64::from(render[0]) && desc.Height == render[1]
+        && desc.DepthOrArraySize == 1 && desc.MipLevels == 1 && desc.SampleDesc.Count == 1
+        && !desc.Flags.contains(D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE)
+}
+
+fn coverage_state(texture: This, render: [u32; 2], state: u32) -> Option<u32> {
+    use crate::ffx::{STATE_COMPUTE_READ, STATE_PIXEL_COMPUTE_READ, STATE_UNORDERED_ACCESS};
+    if !matches!(state, STATE_COMPUTE_READ | STATE_PIXEL_COMPUTE_READ | STATE_UNORDERED_ACCESS)
+        || crate::resource::alias_of(texture).is_some() {
+        return None;
+    }
+    let tex = crate::resource::host_made(texture)?;
+    // SAFETY: the title owns the resource through the current dispatch.
+    coverage_compatible(&unsafe { tex.GetDesc() }, render).then_some(state)
+}
+
 /// RR and its SR fallback borrow the same title texture. Restore the
 /// producer's layout once, including on a failed fallback's early return.
 struct RestoreMask<F: Fn(u32, u32)> {
@@ -1766,6 +1800,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             tracing::warn!(flags = format_args!("{dispatch_flags:#x}"), "DLSS: a dispatch has FidelityFX flags DLSS has no input for (said once)");
         }
     }
+    crate::drivercache::scene_started();
     SIZES.store(pack_sizes([render[0], render[1], upscale[0], upscale[1]]), Relaxed);
     if upscale[0] > 0 && render[0] > 0 {
         crate::mip_bias::set_scale(Some(render[0] as f32 / upscale[0] as f32));
@@ -1866,6 +1901,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     }
     let Some(ngx) = NGX.get() else { return FFX_ERROR };
     let mut evaluated_reset = None;
+    let mut evaluated_sr = false;
     let mut ran = false;
     let (title_color, title_depth, title_vectors) = (color, depth, vectors);
     let dispatch = ctx.dispatches.fetch_add(1, Relaxed) + 1;
@@ -1907,6 +1943,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         if exposure.is_none() {
             NO_EXPOSURE.fetch_add(1, Relaxed);
         }
+        crate::paired::restore(list);
         let raw = list.list.as_raw();
         let auto_exposure = ctx.flags & FFX_AUTO_EXPOSURE != 0 || exposure.is_none();
         let native_output = BUDGETED_OUTPUT.get().copied().filter(|_| f32::from_bits(selection() as u32) == 1.0);
@@ -1996,8 +2033,32 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             };
             let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
             crate::cardzones::own(list, "layer: DLSS upscale");
-            let sr_reset = reset || crate::rr::switching(false);
-            let sr_reactive = bias_mask::for_dispatch(false, reactive, None);
+            // Do not carry temporal samples across the first scaled evaluation,
+            // including the first frame after a render-size switch.
+            let sr_reset = reset || crate::rr::switching(false) || (render != upscale && dispatch == 1);
+            let scaled = render[0] < upscale[0] && render[1] < upscale[1];
+            let composition = resource(COMPOSITION);
+            let coverage = (scaled && title_mask.is_null() && bias_mask::use_title()
+                && !composition.is_null() && ![title_color, title_depth, title_vectors,
+                    resource(0xA8), resource(0x138)].contains(&composition))
+                .then(|| coverage_state(composition, render,
+                    read(desc, COMPOSITION + std::mem::offset_of!(crate::ffx::Resource, state))))
+                .flatten();
+            let (coverage, _restore_coverage) = reactive_input(
+                coverage, false,
+                |from, to| crate::barriers::title_transition(list, composition as usize, u32::MAX, from, to),
+                || resolved_input(list, composition, None).map(ID3D12Resource::as_raw),
+            );
+            if scaled {
+                static MASKS: AtomicU32 = AtomicU32::new(0);
+                let named = !composition.is_null();
+                let bound = coverage.is_some();
+                let bit = 1 << (u32::from(named) + 2 * u32::from(bound) + 4 * u32::from(reactive.is_some()));
+                if MASKS.load(Relaxed) & bit == 0 && MASKS.fetch_or(bit, Relaxed) & bit == 0 {
+                    tracing::info!(named, bound, reactive=reactive.is_some(), "BLACK-TEA scaled DLSS transparency input");
+                }
+            }
+            let sr_reactive = bias_mask::for_dispatch(false, reactive.or(coverage), None);
             let result = {
                 let _held = lock();
                 evaluate_with_history(&feature.last_evaluated, dispatch, sr_reset, |reset| {
@@ -2011,6 +2072,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             list.hold(Box::new(feature));
             evaluated_reset = result.map_err(|result| once_failed("evaluating", result)).ok();
             if evaluated_reset.is_some() {
+                evaluated_sr = true;
                 crate::rr::took(false);
             }
         }
@@ -2028,7 +2090,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 );
             }
             if let Some((src, strength, mode)) = sharpen_src {
-                crate::sharpen::record_from(list, state, &src, out, hdr, strength, mode);
+                crate::sharpen::record_from(list, state, &src, out, hdr, strength, mode, evaluated_sr && render != upscale);
             }
             // The frame's depth, motion vectors and camera, for the frame
             // generated at its present.
@@ -2063,6 +2125,8 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             );
         }
     }
+    crate::paired::history([render[0],render[1],upscale[0],upscale[1]],
+        evaluated_sr && evaluated_reset == Some(false));
     if evaluated_reset.is_some() {
         FFX_OK
     } else {
@@ -2184,6 +2248,28 @@ mod tests {
     }
 
     #[test]
+    fn scaled_coverage_requires_a_matching_readable_single_plane() {
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        let valid = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Format: DXGI_FORMAT_R8_UNORM, Width: 1968, Height: 1104, DepthOrArraySize: 1,
+            MipLevels: 1, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            ..Default::default()
+        };
+        let render = [1968,1104];
+        assert!(super::coverage_compatible(&valid, render));
+        assert!(!super::coverage_compatible(&valid, [2560,1440]));
+        for invalid in [
+            D3D12_RESOURCE_DESC { Format: DXGI_FORMAT_R8_UINT, ..valid },
+            D3D12_RESOURCE_DESC { MipLevels: 2, ..valid },
+            D3D12_RESOURCE_DESC { DepthOrArraySize: 2, ..valid },
+            D3D12_RESOURCE_DESC { Flags: D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE, ..valid },
+            D3D12_RESOURCE_DESC { SampleDesc: DXGI_SAMPLE_DESC { Count: 2, Quality: 0 }, ..valid },
+        ] { assert!(!super::coverage_compatible(&invalid, render)); }
+    }
+
+    #[test]
     fn reactive_mask_missing_or_invalid_does_not_bind_or_transition() {
         // None covers an opt-out, null resource or absent host copy. The
         // unsupported state must not accidentally turn into COMMON.
@@ -2289,6 +2375,69 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "isolated process, NVIDIA Tier 2 VRS, BLACK_TEA_FOCUS=FPS"]
+    fn material_rate_tracks_dlss_dispatch_on_hardware() {
+        use super::{SIZES, TAKEN, UPSCALER_SHIFT, pack_sizes, Relaxed};
+        use crate::paired;
+        let host = crate::host::host().unwrap();
+        assert!(paired::enabled(&host.device, "fb93cb23cbe58dc0"));
+        let list = host.new_list().unwrap();
+        let before = (paired::total(), paired::runs(), paired::protected());
+        let previous = TAKEN.swap((u64::from(super::DLSS) << UPSCALER_SHIFT) | u64::from(1f32.to_bits()), Relaxed);
+        let old_sizes = SIZES.swap(0, Relaxed);
+        let scaled = pack_sizes([1968,1104,2560,1440]);
+        let native = pack_sizes([2560,1440,2560,1440]);
+        let mut recorded = 0;
+        for (size, allow) in [(0,true),(scaled,true),(native,true),(native,true),
+            (native,false),(native,true),(scaled,true),(0,true),(native,true)] {
+            SIZES.store(size, Relaxed);
+            paired::draw(&list, allow, true, || recorded += 1);
+        }
+        list.close();
+        list.release();
+        TAKEN.store(previous, Relaxed);
+        SIZES.store(old_sizes, Relaxed);
+        assert_eq!(recorded, 9);
+        assert_eq!(paired::total() - before.0, 4);
+        assert_eq!(paired::runs() - before.1, 3);
+        assert_eq!(paired::protected() - before.2, 4);
+    }
+
+    #[test]
+    #[ignore = "isolated process, NVIDIA Tier 2 VRS, BLACK_TEA_FOCUS=FPS"]
+    fn material_rate_history_on_hardware() {
+        use super::{SIZES, TAKEN, UPSCALER_SHIFT, pack_sizes, Relaxed};
+        use crate::paired;
+        let host = crate::host::host().unwrap();
+        assert!(paired::enabled(&host.device, "fb93cb23cbe58dc0"));
+        let list = host.new_list().unwrap();
+        let size = [1968,1104,2560,1440];
+        let previous = TAKEN.swap((u64::from(super::DLSS) << UPSCALER_SHIFT) | u64::from(0.77f32.to_bits()), Relaxed);
+        let old_sizes = SIZES.swap(pack_sizes(size), Relaxed);
+        let base = (paired::total(), paired::runs(), paired::protected(), paired::scaled());
+        let mut recorded = 0;
+        paired::history(size, false);
+        for _ in 0..64 {
+            paired::draw(&list, true, true, || recorded += 1);
+            paired::history(size, true);
+        }
+        for selected in [true,true,false,true] {
+            paired::draw(&list, true, selected, || recorded += 1);
+        }
+        paired::history(size,false);
+        paired::draw(&list,true,true,|| recorded += 1);
+        list.close();
+        list.release();
+        TAKEN.store(previous, Relaxed);
+        SIZES.store(old_sizes, Relaxed);
+        assert_eq!(recorded,69);
+        assert_eq!(paired::total()-base.0,3);
+        assert_eq!(paired::runs()-base.1,2);
+        assert_eq!(paired::protected()-base.2,66);
+        assert_eq!(paired::scaled()-base.3,3);
+    }
+
+    #[test]
     fn scaled_reflection_buffers_have_no_partial_tiles() {
         assert_eq!(scaled_size(3440, 1440, 0.58, DLSS), (2000, 832));
         assert_eq!(scaled_size(2560, 1440, 0.58, DLSS), (1488, 832));
@@ -2350,17 +2499,23 @@ mod tests {
     }
 
     #[test]
-    fn early_mip_scale_tracks_only_dlss_then_uses_the_aligned_width() {
+    fn early_mip_scale_tracks_dlss_and_opted_in_fsr() {
         let selected = |backend: u32| (u64::from(backend) << super::UPSCALER_SHIFT) | u64::from(QUALITY.to_bits());
-        assert_eq!(super::dlss_mip_scale(selected(DLSS), None), Some(QUALITY));
+        assert_eq!(super::early_mip_scale(selected(DLSS), None, false), Some(QUALITY));
         let measured = 848.0 / 1280.0;
-        assert_eq!(super::dlss_mip_scale(selected(DLSS), Some(measured)), Some(measured));
+        assert_eq!(super::early_mip_scale(selected(DLSS), Some(measured), false), Some(measured));
         for invalid in [0.0, -1.0, f32::NAN, f32::INFINITY] {
-            assert_eq!(super::dlss_mip_scale(selected(DLSS), Some(invalid)), None);
+            assert_eq!(super::early_mip_scale(selected(DLSS), Some(invalid), false), None);
+        }
+        let aligned = 1472.0 / 1920.0;
+        assert_eq!(super::early_mip_scale(selected(FSR), None, true), Some(QUALITY));
+        assert_eq!(super::early_mip_scale(selected(FSR), Some(aligned), true), Some(aligned));
+        for backend in [OWN, XESS] {
+            assert_eq!(super::early_mip_scale(selected(backend), None, true), None);
         }
         for backend in [OWN, FSR, XESS] {
-            assert_eq!(super::dlss_mip_scale(selected(backend), None), None);
-            assert_eq!(super::dlss_mip_scale(selected(backend), Some(measured)), None);
+            assert_eq!(super::early_mip_scale(selected(backend), None, false), None);
+            assert_eq!(super::early_mip_scale(selected(backend), Some(measured), false), None);
         }
     }
 

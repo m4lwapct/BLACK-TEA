@@ -296,7 +296,7 @@ fn unavailable_status(why: &str) -> String {
 pub fn status() -> String {
     if crate::xefg::presents() {
         let cap_note = match crate::xefg::capped() {
-            Some((req, cap)) => format!(" ({req}x requested; Intel caps XeSS FG at {cap}x on non-Intel GPUs — 3x/4x require Intel Arc)"),
+            Some((req, cap)) => format!(" ({req}x requested, runtime selected {cap}x)"),
             None => String::new(),
         };
         return match crate::xefg::status() {
@@ -1913,6 +1913,53 @@ fn continuous_interval(skip_previous: &AtomicBool, reset: bool) -> bool {
     !skip_previous.swap(reset, Relaxed) && !reset
 }
 
+// A startup refusal used to cap every later 3x/4x request for the
+// lifetime of the process. Allow one retry per multiplier after sustained
+// healthy lower output, never while loading, resetting or out of focus.
+#[derive(Default)]
+struct MfgRecovery {
+    target: u32,
+    consecutive: u32,
+    retried: u32,
+}
+
+impl MfgRecovery {
+    fn observe(&mut self, target: u32, steady: bool, status: u32, presented: u32) -> u32 {
+        if self.target != target || !steady || status != 0 || presented < 2 || presented >= target {
+            self.consecutive = 0;
+            self.target = target;
+        }
+        if !(3..=4).contains(&target) || !steady || status != 0 || !(2..target).contains(&presented) {
+            return 0;
+        }
+        self.consecutive = self.consecutive.saturating_add(1);
+        if self.consecutive == 90 && self.retried & (1 << target) == 0 {
+            self.retried |= 1 << target;
+            return 1;
+        }
+        if self.consecutive == 180 { return 2; }
+        0
+    }
+}
+
+#[test]
+fn mfg_recovers_once_per_target_and_requires_valid_presents() {
+    let mut r = MfgRecovery::default();
+    for target in [3, 4] {
+        for _ in 0..120 {
+            assert_eq!(r.observe(target, false, 0, 2), 0);
+            assert_eq!(r.observe(target, true, 2, 2), 0);
+            assert_eq!(r.observe(target, true, 0, 1), 0);
+        }
+        for i in 1..=230 {
+            let event = r.observe(target, true, 0, 2);
+            assert_eq!(event, match i { 90 => 1, 180 => 2, _ => 0 });
+        }
+        assert_eq!(r.observe(target, true, 0, target), 0);
+        for _ in 0..130 { assert_eq!(r.observe(target, true, 0, 2), 0); }
+    }
+}
+
 fn recent_presents(previous: u64, continuous: bool, state: Option<(u32, u32, u32)>) -> u64 {
     match state {
         Some((0, n @ 1..=255, _)) if continuous => (previous << 8) | u64::from(n),
@@ -2346,6 +2393,8 @@ fn streamline_frame(
                 status = format_args!("{status:#x}"),
                 presented_each = presented,
                 most_generated = most,
+                requested_x = asked() + 1,
+                configured_x = active_count + 1,
                 hudless = has_hudless,
                 "DLSS frame generation: running"
             );
@@ -2356,6 +2405,21 @@ fn streamline_frame(
         // rather than silently bypassing it.
         (u32::MAX, 1)
     };
+    if crate::streamline::mfg_unlocker_loaded() {
+        thread_local! {
+            static RECOVERY: std::cell::RefCell<MfgRecovery> = std::cell::RefCell::new(MfgRecovery::default());
+        }
+        let target = asked() + 1;
+        let action = RECOVERY.with_borrow_mut(|r| r.observe(target, continuous, status, presented));
+        if action == 1 {
+            crate::streamline::retry_mfg_options();
+            tracing::info!(requested_x = target, presented_each = presented,
+                "MFG: retrying requested multiplier after sustained lower output");
+        } else if action == 2 {
+            tracing::warn!(requested_x = target, presented_each = presented,
+                "MFG: lower output persisted; check Follow game in the plug-in and driver support");
+        }
+    }
     static STUCK: AtomicU32 = AtomicU32::new(0);
     static TRIES: AtomicU32 = AtomicU32::new(0);
     static LAST_RETRY: Mutex<Option<Instant>> = Mutex::new(None);

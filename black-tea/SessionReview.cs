@@ -9,6 +9,7 @@ namespace BlackTea;
 record SessionReview(string Name, Report? Stats, List<double> History, bool DeviceLost, bool Hung,
                      bool DredMissing, string? RelayWait, bool Matched)
 {
+    internal string? Generation {get;init;}
     internal string? Policy {get;init;}
     internal string? GuestFault {get;init;}
     internal static string? ReadFault(string line)
@@ -40,19 +41,39 @@ record SessionReview(string Name, Report? Stats, List<double> History, bool Devi
         var rates=new List<double>();
         var recent=new List<string>();
         bool lost=false,hung=false,missing=false,matched=false,indirect=false;
-        string? wait=null,policy=null,fault=null;
+        string? wait=null,policy=null,fault=null,plugin=null,fg=null;
         while(reader.ReadLine() is string line)
         {
             if(line.StartsWith("[launcher] Play • ",StringComparison.OrdinalIgnoreCase))
             {
                 recent.Clear();
                 lost=hung=missing=matched=indirect=false;
-                wait=policy=fault=null;
+                wait=policy=fault=plugin=fg=null;
             }
             if(line.StartsWith("BLACK-TEA ") && Regex.Match(line,@"\| (Stable|Fast|Recovery|Adaptive) \| Cap ") is { Success:true } mode)
-                policy=(line.StartsWith("BLACK-TEA 0.7.0-rc.3 ") || line.StartsWith("BLACK-TEA 0.7.0-rc.4 ") || line.StartsWith("BLACK-TEA 0.7.0-rc.5 ")) && mode.Groups[1].Value=="Stable"
-                    ?(line.EndsWith(" | Focus FPS")?"FPS":line.EndsWith(" | Focus Graphics")?"Graphics":"Balanced")
+                policy=(line.StartsWith($"BLACK-TEA {Engine.ReleaseVersion} ",StringComparison.Ordinal)
+                    || Regex.IsMatch(line,@"^BLACK-TEA 0\.7\.0-rc\.(?:[3-9]|1\d|2\d) ")) && mode.Groups[1].Value=="Stable"
+                    ?(line.EndsWith(" | Focus GIVE ME BEST")?"GIVE ME BEST":line.EndsWith(" | Focus ULTRA")?"ULTRA":line.EndsWith(" | Focus FPS")?"FPS":line.EndsWith(" | Focus Graphics")?"Graphics":line.EndsWith(" | Focus Ultra")?"Ultra":"Balanced")
                     :mode.Groups[1].Value;
+            if(line.StartsWith("BLACK-TEA ") && line.Contains(" | MFG True | "))
+                plugin=line.Contains(" | FG 1 | ")?"MFG selected, FG off":"MFG load unconfirmed";
+            if(line.Contains("MFG Unlocker: DLL loaded"))plugin="MFG loaded";
+            else if(line.Contains("MFG Unlocker: could not") || line.Contains("MFG Unlocker: not loaded"))plugin="MFG load failed";
+            if(line.Contains("DLSS frame generation: running") &&
+               Regex.Match(line,@"status=(0x[0-9a-fA-F]+)\s+presented_each=(\d+)") is {Success:true} sample)
+            {
+                fg=sample.Groups[1].Value=="0x0"?"Last DLSS-G sample "+sample.Groups[2].Value+"x":"DLSS-G status "+sample.Groups[1].Value;
+                if(sample.Groups[1].Value=="0x0" && Regex.Match(line,@"requested_x=(\d+)\s+configured_x=(\d+)") is {Success:true} detail)
+                    fg=$"DLSS-G {detail.Groups[1].Value}x requested / {detail.Groups[2].Value}x configured / {sample.Groups[2].Value}x last sample";
+            }
+            if(line.Contains("XeSS frame generation:")) {
+                if(Regex.Match(line,@"its swap chain presents.*asked=(\d+).*multiplier=(\d+)") is {Success:true} cfg)
+                    plugin=$"XeSS {cfg.Groups[1].Value}x requested / {cfg.Groups[2].Value}x configured";
+                if(Regex.Match(line,@"([\d.]+) presents a second, ([\d.]+) pictures shown") is {Success:true} meter)
+                    fg=$"{meter.Groups[1].Value} base / {meter.Groups[2].Value} output FPS";
+                if(line.Contains("not loaded") || line.Contains("without it") || line.Contains("no multiplier accepted") || line.Contains("using normal presentation"))
+                    plugin="XeSS FG unavailable";
+            }
             fault??=ReadFault(line);
             if(IsDeviceFailure(line))lost=true;
             if(!indirect && line.Contains("ExecuteIndirect") &&
@@ -62,12 +83,12 @@ record SessionReview(string Name, Report? Stats, List<double> History, bool Devi
             if(line.Contains("NVIDIA material flicker workaround: first pipeline"))matched=true;
             if(line.Contains("card wait ended") && Regex.Match(line,@"\bms=(\d+)") is {Success:true} m &&
                int.TryParse(m.Groups[1].Value,out int ms) && ms>100)wait=(ms/1000d).ToString("0.00",CultureInfo.InvariantCulture);
-            if(line.Contains("frame preparation:") || line.Contains("BLACK-TEA graphics transition ") || line.Contains("BLACK-TEA adaptive restarting") || line.Contains("settings       menu:") || line.Contains("times between presents over ") || line.Contains("BLACK-TEA adaptive winner=") || line.Contains("draws/frame") || line.Contains("card memory summary") || line.Contains("cache reuse checkpoint=")
+            if(line.Contains("time by what ran (LARP_CARD_TIMES)") || line.Contains("frame preparation:") || line.Contains("BLACK-TEA graphics transition ") || line.Contains("BLACK-TEA adaptive restarting") || line.Contains("settings       menu:") || line.Contains("times between presents over ") || line.Contains("BLACK-TEA adaptive winner=") || line.Contains("draws/frame") || line.Contains("streaming pressure:") || line.Contains("[manageVRAM]") || line.Contains("card memory summary") || line.Contains("cache reuse checkpoint=")
                 || line.Contains("hitch: frame interval exceeded") || line.Contains("DLSS neural rendering: GPU timing"))
                 recent.Add(line);
         }
         var stats=Report.Parse(recent,rates);
-        return new(Path.GetFileName(path),stats,rates,lost,hung,missing,wait,matched){Policy=policy,GuestFault=fault,IndirectStopped=indirect};
+        return new(Path.GetFileName(path),stats,rates,lost,hung,missing,wait,matched){Generation=plugin==null?fg:fg==null?plugin:plugin+" / "+fg,Policy=policy,GuestFault=fault,IndirectStopped=indirect};
     }
 
     public string Detail()

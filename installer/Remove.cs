@@ -9,8 +9,12 @@ static class Remove {
     [STAThread] static int Main(string[] args) {
         try {
             string self=Application.ExecutablePath;
+            bool finish=args.Length==3 && args[0]=="--finish";
+            string folder=finish?args[2]:Path.GetDirectoryName(self);
+            if(!String.Equals(Path.GetFileName(folder),Product.Id,StringComparison.OrdinalIgnoreCase))return 5;
+            Product.ChooseRoot(folder);
             string original=Product.Resolve(Product.Root,Product.RemoveExe);
-            if(args.Length==2 && args[0]=="--finish") {
+            if(finish) {
                 int pid;
                 if(!int.TryParse(args[1],out pid)||Path.GetDirectoryName(self)!=Path.GetTempPath().TrimEnd('\\'))return 2;
                 try {using(var parent=Process.GetProcessById(pid))if(!parent.WaitForExit(10000))return 3;}
@@ -32,7 +36,7 @@ static class Remove {
                     string temp=Path.Combine(Path.GetTempPath(),"BlackTeaRemove-"+Guid.NewGuid().ToString("N")+".exe");
                     File.Copy(self,temp);
                     Product.RemoveFiles();
-                    Process.Start(new ProcessStartInfo(temp,"--finish "+Process.GetCurrentProcess().Id){UseShellExecute=false,WorkingDirectory=Path.GetTempPath()});
+                    Process.Start(new ProcessStartInfo(temp,"--finish "+Process.GetCurrentProcess().Id+" \""+Product.Root+"\""){UseShellExecute=false,WorkingDirectory=Path.GetTempPath()});
                 } finally { gate.ReleaseMutex(); }
             }
             return 0;

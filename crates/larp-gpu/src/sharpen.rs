@@ -108,14 +108,14 @@ fn rcas_tile_flag_on(value: Option<&std::ffi::OsStr>) -> bool {
         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true"))
 }
 
-/// Process-wide opt-in switch for the groupshared 10x10-tile linear HDR RCAS
+/// Process-wide opt-in switch for the shared HDR RCAS and 14x14 luma tile
 /// shader (`LARP_SHARPEN_RCAS_TILE`, default off). Evaluated lazily only when
 /// linear HDR RCAS compiles its pipeline.
 fn rcas_tile_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let on = rcas_tile_flag_on(std::env::var_os("LARP_SHARPEN_RCAS_TILE").as_deref());
-        tracing::info!(on, "perf: groupshared 10x10-tile linear HDR RCAS (LARP_SHARPEN_RCAS_TILE)");
+        tracing::info!(on, "perf: shared HDR RCAS and 14x14 luma tile (LARP_SHARPEN_RCAS_TILE)");
         on
     })
 }
@@ -161,6 +161,12 @@ struct Params {
 
 const CONSTANTS: u32 = (size_of::<Params>() / 4) as u32;
 const _: () = assert!(CONSTANTS == 4);
+
+static NATIVE_ACTIVE: AtomicBool = AtomicBool::new(false);
+static NATIVE_DISPATCHES: AtomicU64 = AtomicU64::new(0);
+pub(crate) fn native_dispatches() -> u64 { NATIVE_DISPATCHES.load(Relaxed) }
+const SCALED_HDR: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/scaled-hdr.dxil"));
+const NATIVE_HDR: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native-hdr.dxil"));
 
 const SHADER_BODY: &str = r#"
 cbuffer Params : register(b0) {
@@ -221,10 +227,19 @@ float pair_flux(float farL, float left, float a, float b, float right, float far
     return diff * slope > 0.0 ? flux * support * band : 0.0;
 }
 
+#if SHARPEN_RCAS_TILE
+// Each lane contributes its center. The cross-shaped halo adds 96
+// texels per group, shared by every radius-1/2/3 lookup.
+groupshared float g_luma[14][14];
+float detail_luma(int2 p) {
+    return g_luma[p.y][p.x];
+}
+#else
 float detail_luma(int2 p) {
     return dot(sanitize(load_clamped(p).rgb), float3(0.2126, 0.7152, 0.0722));
 }
 
+#endif
 float3 resolve_detail(int2 p, float3 centerRGB, float3 filtered, float strength, float4 crossLuma) {
     float e = dot(centerRGB, float3(0.2126, 0.7152, 0.0722));
     float l = crossLuma.x, r = crossLuma.y, t = crossLuma.z, b = crossLuma.w;
@@ -349,20 +364,23 @@ void main(
     float4 e_tap = to_work_hdr_and_max(center.rgb);
     g_tile[gtid.y + 1u][gtid.x + 1u] = e_tap;
 
-    // Warp 0 (gi 0..31) loads the 32 cross-neighborhood halo pixels:
-    //   gi  0.. 7 -> top    (lane + 1, 0), offset (lane, -1)
-    //   gi  8..15 -> bottom (lane + 1, 9), offset (lane,  8)
-    //   gi 16..23 -> left   (0, lane + 1), offset (-1, lane)
-    //   gi 24..31 -> right  (9, lane + 1), offset ( 8, lane)
+    int2 local = int2(gtid.xy) + 3;
+    g_luma[local.y][local.x] = dot(sanitize(center.rgb), float3(0.2126, 0.7152, 0.0722));
+    // The first ring feeds both RCAS and the luminance filter. Corners
+    // are never sampled. All lanes participate before the group barrier.
+    uint side = (gi >> 3u) & 3u;
+    int2 normal = side < 2u ? int2(0, 1) : int2(1, 0);
+    int2 edge = normal.yx * int(gi & 7u) + normal * int((side & 1u) * 7u);
+    int2 delta = (side & 1u) != 0u ? normal : -normal;
+    int2 outer = edge + delta * int(2u + (gi >> 5u));
+    float3 far_rgb = load_clamped(group_origin + outer).rgb;
     if (gi < 32u) {
-        uint is_vertical = (gi >> 4u) & 1u;
-        uint is_far = (gi >> 3u) & 1u;
-        uint lane = gi & 7u;
-        uint side = is_far * 9u;
-        uint2 tile_xy = (is_vertical != 0u) ? uint2(side, lane + 1u) : uint2(lane + 1u, side);
-        int2 halo_offset = int2(tile_xy) - int2(1, 1);
-        g_tile[tile_xy.y][tile_xy.x] = to_work_hdr_and_max(load_clamped(group_origin + halo_offset).rgb);
+        int2 inner = edge + delta;
+        float3 rgb = load_clamped(group_origin + inner).rgb;
+        g_tile[inner.y + 1][inner.x + 1] = to_work_hdr_and_max(rgb);
+        g_luma[inner.y + 3][inner.x + 3] = dot(sanitize(rgb), float3(0.2126, 0.7152, 0.0722));
     }
+    g_luma[outer.y + 3][outer.x + 3] = dot(sanitize(far_rgb), float3(0.2126, 0.7152, 0.0722));
 
     GroupMemoryBarrierWithGroupSync();
 
@@ -379,9 +397,9 @@ void main(
     float s = saturate(g_strength);
     float3 outRGB = rcas_filter(b_tap.rgb, d_tap.rgb, e_tap.rgb, f_tap.rgb, h_tap.rgb, s);
 
-    float4 crossLuma = float4(detail_luma(pos-int2(1,0)), detail_luma(pos+int2(1,0)),
-                              detail_luma(pos-int2(0,1)), detail_luma(pos+int2(0,1)));
-    g_dst[pos] = float4(resolve_detail(pos, sanitize(center.rgb), from_work(outRGB, max_lin), s, crossLuma), center.a);
+    float4 crossLuma = float4(detail_luma(local-int2(1,0)), detail_luma(local+int2(1,0)),
+                              detail_luma(local-int2(0,1)), detail_luma(local+int2(0,1)));
+    g_dst[pos] = float4(resolve_detail(local, sanitize(center.rgb), from_work(outRGB, max_lin), s, crossLuma), center.a);
 }
 #else
 [numthreads(8, 8, 1)]
@@ -451,7 +469,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
 "#;
 
 /// The HLSL compute shader source for `mode` (RCAS or CAS), `hdr` (linear HDR
-/// or SDR), and optional groupshared 10x10-tile linear HDR RCAS (`tile_opt_in`).
+/// or SDR), and optional shared HDR RCAS and 14x14 luma tile (`tile_opt_in`).
 /// Only `(Mode::Rcas, true)` enables the tiled path; SDR RCAS and CAS always
 /// emit the direct shader unchanged.
 fn source(mode: Mode, hdr: bool, tile_opt_in: bool) -> String {
@@ -475,6 +493,7 @@ struct Pass {
     next: AtomicU32,
     root: ID3D12RootSignature,
     pipelines: [OnceLock<Option<ID3D12PipelineState>>; 4],
+    scaled: OnceLock<Option<ID3D12PipelineState>>,
     copy: Mutex<Option<ID3D12Resource>>,
 }
 
@@ -544,6 +563,7 @@ impl Pass {
                 views,
                 next: AtomicU32::new(0),
                 root,
+                scaled: OnceLock::new(),
                 pipelines: [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()],
                 copy: Mutex::new(None),
             })
@@ -562,6 +582,28 @@ impl Pass {
 
     fn make(&self, device: &ID3D12Device, mode: Mode, hdr: bool) -> windows::core::Result<ID3D12PipelineState> {
         let tile = mode == Mode::Rcas && hdr && rcas_tile_enabled();
+        if tile && std::env::var("BLACK_TEA_NATIVE_HDR").as_deref() == Ok("1") {
+            if !NATIVE_HDR.is_empty() {
+                match self.pipeline_from_code(device, NATIVE_HDR) {
+                    Ok(pso) => {
+                        // Compile both variants once so the first mode switch
+                        // does not stall the host on a new compute PSO.
+                        self.scaled.get_or_init(|| {
+                            if SCALED_HDR.is_empty() { return None; }
+                            self.pipeline_from_code(device, SCALED_HDR).map_err(|e| {
+                                tracing::warn!(error = %e, "scaled HDR detail unavailable, using native detail");
+                            }).ok()
+                        });
+                        NATIVE_ACTIVE.store(true, Relaxed);
+                        tracing::info!(bytes = NATIVE_HDR.len(), "BLACK-TEA native HDR detail pipeline ready");
+                        return Ok(pso);
+                    }
+                    Err(e) => tracing::warn!(error = %e, "native HDR pipeline refused, falling back to tiled RCAS"),
+                }
+            } else {
+                tracing::warn!("native HDR absent from this build, falling back to tiled RCAS");
+            }
+        }
         self.make_with(device, mode, hdr, tile)
     }
 
@@ -646,14 +688,19 @@ impl Pass {
         };
         crate::hostmem::committed(crate::hostmem::Pool::Sharpen, &heap, &made);
         MADE.fetch_add(1, Relaxed);
+        let filter = if hdr && mode == Mode::Rcas && NATIVE_ACTIVE.load(Relaxed) {
+            "BLACK-TEA Native Detail"
+        } else {
+            mode.label()
+        };
         tracing::info!(
             size = format_args!("{}x{}", desc.Width, desc.Height),
             format = desc.Format.0,
-            filter = mode.label(),
+            filter,
             space = if hdr { "linear HDR" } else { "SDR" },
             strength = strength(),
             "sharpening: {} on DLSS's picture; scratch target made",
-            mode.label(),
+            filter,
         );
         *copy = Some(made.clone());
         Some(made)
@@ -708,6 +755,7 @@ pub(crate) fn record_from(
     hdr: bool,
     strength: f32,
     mode: Mode,
+    scaled_sr: bool,
 ) {
     if GIVEN_UP.get().is_some() {
         return;
@@ -717,6 +765,13 @@ pub(crate) fn record_from(
     let Some(host) = crate::host::host() else { return };
     let Some(pass) = pass(&host.device) else { return };
     let Some(pipeline) = pass.pipeline(&host.device, mode, hdr) else { return };
+    let pipeline = if scaled_sr && hdr && mode == Mode::Rcas {
+        if let Some(Some(scaled)) = pass.scaled.get() {
+            static FIRST: std::sync::Once = std::sync::Once::new();
+            FIRST.call_once(|| tracing::info!("BLACK-TEA scaled HDR narrow edge protection active"));
+            scaled
+        } else { pipeline }
+    } else { pipeline };
     // SAFETY: a live resource.
     let desc = unsafe { output.GetDesc() };
     let (width, height) = (desc.Width as u32, desc.Height);
@@ -758,6 +813,9 @@ pub(crate) fn record_from(
             #[cfg(feature = "replay")]
             None,
         );
+        if hdr && mode == Mode::Rcas && NATIVE_ACTIVE.load(Relaxed) {
+            NATIVE_DISPATCHES.fetch_add(1, Relaxed);
+        }
         #[cfg(feature = "replay")]
         if live.is_some() {
             crate::cardzones::own(list, "layer: RCAS return to UAV");
@@ -891,7 +949,7 @@ mod tests {
             }
         }
 
-        // The opt-in groupshared 10x10-tile linear HDR RCAS variant compiles
+        // The opt-in shared HDR RCAS and 14x14 luma tile variant compiles
         // cleanly and produces distinct shader bytecode from the default.
         let default_hlsl = source(Mode::Rcas, true, false);
         let tiled_hlsl = source(Mode::Rcas, true, true);
@@ -1508,8 +1566,32 @@ mod tests {
                 .map(|path| compile(&detail_tests::hit_source(&std::fs::read_to_string(path).unwrap())));
             let hit_ref = std::env::var_os("TEA_REFERENCE_RR")
                 .map(|path| compile(&detail_tests::hit_source(&std::fs::read_to_string(path).unwrap())));
-            let reference = detail_tests::comparison().as_deref().map(compile);
-            let measured = &pso_hdr_ref;
+            let previous_native = std::env::var_os("TEA_PREVIOUS_NATIVE_HDR");
+            let exact = std::env::var_os("TEA_EXACT_HDR").is_some();
+            let strands = std::env::var_os("TEA_STRAND_HDR").is_some();
+            let shadows = strands || std::env::var_os("TEA_SHADOW_HDR").is_some();
+            if exact || shadows {
+                assert!(previous_native.is_some() && std::env::var_os("TEA_TEST_NATIVE_HDR").is_some());
+                assert!(!(exact && shadows));
+            }
+            let reference = if let Some(path) = previous_native.as_ref() {
+                let old = std::fs::read(path).expect("previous native detail bytecode");
+                Some(pass.pipeline_from_code(&device, &old).expect("previous native PSO"))
+            } else {
+                detail_tests::comparison().as_deref().map(compile)
+            };
+            // A separately compiled candidate can be compared on the same
+            // queue with the previous tiled shader without changing user data.
+            let candidate = std::env::var_os("TEA_TEST_NATIVE_HDR").map(|path| {
+                let code = if path == "embedded" {
+                    assert!(!NATIVE_HDR.is_empty());
+                    if shadows { SCALED_HDR.to_vec() } else { NATIVE_HDR.to_vec() }
+                } else {
+                    std::fs::read(path).expect("native HDR test bytecode")
+                };
+                pass.pipeline_from_code(&device, &code).expect("native HDR test PSO")
+            });
+            let measured = candidate.as_ref().unwrap_or(&pso_hdr_ref);
             const BENCH: (u32, u32) = (2560, 1440);
             let timing = std::env::var_os("TEA_BENCH_HDR").is_some();
             let mut query: Option<ID3D12QueryHeap> = None;
@@ -1603,6 +1685,9 @@ mod tests {
                 if matches!(size, HIT | CHART) {
                     detail_tests::fill(size, &mut src_bytes, row_pitch);
                 }
+                if shadows && size == CHART {
+                    if strands { detail_tests::strand_data(&mut src_bytes, row_pitch); } else { detail_tests::fence_data(&mut src_bytes, row_pitch); }
+                }
                 if size == FABRIC { detail_tests::fabric_data(&mut src_bytes, row_pitch); }
                 if size == BENCH {
                     let mut tile = vec![0u8; FABRIC.0 as usize * FABRIC.1 as usize * 8];
@@ -1686,6 +1771,8 @@ mod tests {
                 let (pso_a, pso_b) = match size {
                     HIT => (&hit_pass, hit_ref.as_ref().or(same_hit.as_ref()).unwrap_or(&hit_pass)),
                     CHART | FABRIC => (measured, reference.as_ref().unwrap_or(&pso_hdr_tiled)),
+                    _ if c.hdr && exact => (measured, reference.as_ref().unwrap()),
+                    _ if c.hdr && candidate.is_some() && size != BENCH => (measured, measured),
                     BENCH => (measured, reference.as_ref().unwrap_or(&pso_hdr_tiled)),
                     _ if c.hdr => (&pso_hdr_ref, &pso_hdr_tiled),
                     _ => (&pso_sdr_ref, &pso_sdr_opt),
@@ -1746,7 +1833,7 @@ mod tests {
                     result.Unmap(0,None);
                     for (i,values) in times.iter_mut().enumerate() {
                         values.sort_by(f64::total_cmp);
-                        println!("HDR GPU {} median {:.3} us p95 {:.3} us", ["baseline","candidate"][i],values[20],values[37]);
+                        println!("HDR GPU {} median {:.3} us p95 {:.3} us", ["comparison","direct"][i],values[20],values[37]);
                     }
                 }
                 let mut ref_ptr = std::ptr::null_mut();
@@ -1778,18 +1865,34 @@ mod tests {
                 if size == HIT {
                     detail_tests::verify_hits(ref_bytes, row_pitch, hit_ref.as_ref().map(|_| tiled_bytes));
                 }
-                if size == FABRIC {
+                if size == FABRIC && !exact && !shadows {
                     detail_tests::fabric_error(ref_bytes, tiled_bytes, &src_bytes, row_pitch, reference.is_some());
                 }
-                if size == CHART {
-                    detail_tests::verify_detail(ref_bytes, tiled_bytes, row_pitch, reference.is_some());
+                if size == CHART && shadows {
+                    if strands { detail_tests::verify_strands(ref_bytes, tiled_bytes, &src_bytes, row_pitch); } else { detail_tests::verify_fence(ref_bytes, tiled_bytes, &src_bytes, row_pitch); }
+                }
+                if size == CHART && !shadows {
+                    detail_tests::verify_detail(ref_bytes, tiled_bytes, row_pitch, reference.is_some(), previous_native.is_some());
                 }
 
                 for y in 0..c.tex_h as usize {
-                    if matches!(size, CHART | FABRIC | BENCH) && reference.is_some() { break; }
+                    if matches!(size, CHART | FABRIC | BENCH) && reference.is_some() && !exact { break; }
                     if size == HIT && hit_ref.is_some() { break; }
                     let start = y * row_pitch;
                     let end = start + row_bytes;
+                    // HIT runs the ray distance conversion shader. Its alpha carries
+                    // guide data, not the original image coverage.
+                    if size != HIT && candidate.is_some() && c.hdr && c.bpp == 16 && y < c.height as usize {
+                        for x in 0..c.width as usize {
+                            let at = start + x * 16;
+                            assert_eq!(&ref_bytes[at + 12..at + 16], &src_bytes[at + 12..at + 16]);
+                            for channel in [0,4,8] {
+                                let offset = at + channel;
+                                let val = f32::from_le_bytes(ref_bytes[offset..offset+4].try_into().unwrap());
+                                assert!(val.is_finite() && (0.0..=65504.0).contains(&val));
+                            }
+                        }
+                    }
                     assert_eq!(
                         &tiled_bytes[start..end],
                         &ref_bytes[start..end],

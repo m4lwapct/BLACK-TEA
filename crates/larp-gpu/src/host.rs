@@ -458,7 +458,26 @@ fn copy_spans(places: impl ExactSizeIterator<Item = (usize, u64, u64)>) -> Vec<C
         (len != 0).then_some((buffer, at, index, at + len))
     }));
     starts.sort_unstable();
+    // Out-of-order streaming uploads commonly sort into disjoint
+    // destinations. Emit these without heap pushes/pops. Multiple writes
+    // with an identical start can replace a shorter predecessor if and
+    // only if the new interval covers its entire remaining range.
     let mut spans: Vec<CopySpan> = Vec::with_capacity(starts.len());
+    let mut prev = None;
+    for &(buffer, from, copy, to) in &starts {
+        if let Some(last) = spans.last_mut() && prev == Some(buffer) && from < last.to {
+            if from == last.from && to >= last.to {
+                *last = CopySpan { copy, from, to };
+                continue;
+            }
+            // Partial overlap needs the general last-writer sweep.
+            spans.clear();
+            break;
+        }
+        spans.push(CopySpan { copy, from, to });
+        prev = Some(buffer);
+    }
+    if !spans.is_empty() || starts.is_empty() { return spans; }
     let mut active = std::collections::BinaryHeap::new();
     for buffer in starts.chunk_by(|a, b| a.0 == b.0) {
         let mut next = buffer.iter().peekable();
@@ -498,6 +517,32 @@ fn copy_spans(places: impl ExactSizeIterator<Item = (usize, u64, u64)>) -> Vec<C
 #[cfg(test)]
 mod copy_span_tests {
     use super::copy_spans;
+
+    #[test]
+    fn reordered_and_duplicate_copies_preserve_the_last_writer() {
+        let mut seed = 41_u64;
+        for round in 0..500 {
+            let mut expected = [[None; 256]; 3];
+            let mut input = Vec::new();
+            for index in 0..64 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let buf = (seed >> 32) as usize % 3;
+                let start = (seed >> 12) % 29 * 8;
+                let len = if round % 2 == 0 { 8 } else { seed % 24 };
+                input.push((buf, start, len));
+                expected[buf][start as usize..(start+len) as usize].fill(Some(index));
+            }
+            let mut actual = [[None; 256]; 3];
+            for span in copy_spans(input.iter().copied()) {
+                let (buf, start, len) = input[span.copy];
+                assert!(start <= span.from && span.to <= start+len);
+                for at in span.from..span.to {
+                    assert!(actual[buf][at as usize].replace(span.copy).is_none());
+                }
+            }
+            assert_eq!(actual, expected);
+        }
+    }
 
     #[test]
     fn batches_match_uploads_applied_in_order() {
@@ -1107,21 +1152,29 @@ pub(crate) fn retire<T: 'static>(object: T) {
     }
 }
 
+// Retirements from concurrent producers need not be ordered by fence.
+// Keep the storage for subsequent submissions. Moving only ready entries
+// avoids allocating another pending vector at every completion.
+fn completed_holds<T>(pending: &mut Vec<(u64,T)>, finished: u64) -> Vec<T> {
+    pending.extract_if(.., |(at,_)| *at <= finished).map(|(_,hold)| hold).collect()
+}
+
 /// Drops what waited for submissions up to `finished`.
 fn bury(finished: u64) {
     sweepfree::bury(finished);
-    let done: Vec<(u64, Retired)> = {
+    let done = {
         let mut retired = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
         if retired.is_empty() {
             return;
         }
-        let (done, keep) = std::mem::take(&mut *retired)
-            .into_iter()
-            .partition(|(at, _)| *at <= finished);
-        *retired = keep;
+        let done = completed_holds(&mut retired, finished);
+        if retired.is_empty() && retired.capacity() > 32768 {
+            *retired = Vec::new();
+        }
         done
     };
-    drop_retired(done.into_iter().map(|(_, object)| object));
+    // Never call a destructor with RETIRED locked.
+    if !done.is_empty() { drop_retired(done); }
 }
 
 /// Called after the submission tags for these objects have completed.
@@ -1567,6 +1620,9 @@ fn presents_ahead_line() {
 fn card_clock_line(frames: f64, ms: f64) -> f64 {
     let [idle, behind, stood, both, graphics, compute] =
         CARD_CLOCK_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
+    static LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+    let Some(session) = crate::overlay::perf::clock_session() else { return f64::NAN };
+    if LAST.swap(session, Ordering::Relaxed) != session { return f64::NAN; }
     let busy = if ms > 0.0 { (100.0 * (1.0 - idle / ms)).clamp(0.0, 100.0) } else { 0.0 };
     tracing::debug!(
         "the card's clock per frame: nothing of ours queued {idle:.1} ms (the card about {:.0}% busy by this count), \
@@ -1785,7 +1841,9 @@ const HITCH_PREP_WATCH: usize = 12;
 const HITCH_PREP_LISTS: usize = 13;
 const HITCH_PREP_UPLOADS: usize = 14;
 const HITCH_PREP_TAIL: usize = 15;
-static HITCH_US: [std::sync::atomic::AtomicU64; 16] = [const { std::sync::atomic::AtomicU64::new(0) }; 16];
+const HITCH_TEXTURE_SEND: usize = 16;
+const HITCH_WATCH_QUERY: usize = 17;
+static HITCH_US: [std::sync::atomic::AtomicU64; 18] = [const { std::sync::atomic::AtomicU64::new(0) }; 18];
 static HITCH_DRAWN_PREV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[inline]
@@ -2605,6 +2663,7 @@ fn mark_fields(dirty: &std::sync::atomic::AtomicU16, bits: u16) {
 /// A host command list, recorded from allocators of the threads that open
 /// it (`crate::allocators`).
 pub(crate) struct HostList {
+    pub(crate) rate: crate::paired::Rate,
     pub(crate) list: ID3D12GraphicsCommandList,
     /// The same list as `ID3D12GraphicsCommandList7`, for its `Barrier`
     /// (`crate::barriers`): cast once when the list is made.
@@ -8188,6 +8247,7 @@ impl Host {
             crate::passes::watch(&list);
             let list7 = list.cast::<ID3D12GraphicsCommandList7>()?;
             Ok(HostList {
+                rate: Default::default(),
                 list,
                 list7,
                 compute: is_compute,
@@ -8241,6 +8301,9 @@ impl Host {
 
     /// The card's clock ([`CARD_CLOCK_US`]), made at the first send.
     fn card_clock(&self) -> Option<&'static CardClock> {
+        // Only the detailed overlay consumes these *extra* signals. The
+        // real completion and inter-queue fences run unconditionally.
+        crate::overlay::perf::clock_session()?;
         static CLOCK: OnceLock<Option<CardClock>> = OnceLock::new();
         static WATCH: std::sync::Once = std::sync::Once::new();
         let clock = CLOCK
@@ -8858,10 +8921,9 @@ impl Host {
         // queue runs behind the copies: the upload memory, and the buffer
         // written (a piece's own buffer is let go when its piece's release
         // has settled, which can be before the copy has run).
-        for c in copies {
-            retire(c.from);
-            retire(c.to);
-        }
+        // copy_send and sent still see every copy, in order. The shared
+        // upload arenas and large geometry buffers need one hold each.
+        retire_unique_upload_buffers(copies.into_iter().flat_map(|c| [c.from,c.to]));
     }
 
     /// Ahead of submission `number`'s lists: what waits in
@@ -9289,17 +9351,7 @@ impl Host {
         // The GPU detiles' scratch outputs, each arena once: the hold beside
         // each buffer keeps its arena alive until this
         // submission has finished, as the upload buffers above.
-        let (gpu_holds, _gpu_bytes) = dedup_buffers_by_key(
-            gpu_holds,
-            |(buffer, _)| buffer.as_raw() as usize,
-            |(buffer, _)| {
-                // SAFETY: live D3D12 buffer resource.
-                usize::try_from(unsafe { buffer.GetDesc() }.Width).unwrap_or(usize::MAX)
-            },
-        );
-        for hold in gpu_holds {
-            retire(hold);
-        }
+        for_unique_buffer(gpu_holds, |(buffer, _)| buffer.as_raw() as usize, retire);
         drop(seen);
         drop(ops);
         drop(shows);
@@ -11611,7 +11663,9 @@ impl Host {
             ranges.extend(copies.spans.iter().filter_map(|span| {
                 (span.ask.0 <= span.ask.1 && !span.shadow.unwatched()).then_some(span.ask)
             }));
+            let query = hitch_timing().then(std::time::Instant::now);
             crate::watch::ask_once(&ranges);
+            if let Some(t) = query { note_hitch_us(HITCH_WATCH_QUERY, t.elapsed().as_micros() as u64); }
             // Steps planned for the card whose source the title wrote under
             // the flights' writes: off the plan, and if that blocks the
             // submission now, the wait it would have had before its steps
@@ -11816,7 +11870,9 @@ impl Host {
         // a newly created tiled alias-pool member.
         crate::poolheap::send(self);
         crate::submitzones::to(crate::submitzones::Place::TextureSend);
+        let textures = stage_uploads.map(|_| std::time::Instant::now());
         self.texture_send(this_submission, prelude_sends.as_mut());
+        if let Some(t) = textures { note_hitch_us(HITCH_TEXTURE_SEND, t.elapsed().as_micros() as u64); }
         // Buffer objects (`crate::bufobj`, diagnostics): the lists that used
         // one while a write lock on it was open, against the lock now; and
         // the check's sweep, once a frame.
@@ -12721,6 +12777,7 @@ impl HostList {
     }
 
     fn prepare_close(&self) {
+        crate::paired::finish(self);
         self.flush_pending_barriers();
         crate::query::close(self);
         self.card_budget_out();
@@ -13360,6 +13417,7 @@ impl HostList {
         } else {
             requested
         };
+        crate::paired::restore(self);
         let copied = record_twin_copy(&self.list, depth, twin, sub, colour);
         self.own_use(&twin.colour, UNORDERED_ACCESS);
         if copied
@@ -15789,6 +15847,55 @@ fn scene_window_excludes_menus_and_tracks_threshold_edges() {
     assert_eq!(scene.frames, 0);
 }
 
+/// The HUD updates once per second. The log must describe the entire
+/// interval preceding its percentile line, even when scene load changes.
+#[derive(Default)]
+struct RateWindow {
+    frames: u64,
+    draws: u64,
+    us: u64,
+    sample_frames: f64,
+    costs: [f64; 8],
+}
+
+impl RateWindow {
+    fn present(&mut self, draws: u64, us: u32) {
+        self.frames += 1;
+        self.draws += draws;
+        self.us += u64::from(us);
+    }
+
+    fn sample(&mut self, frames: f64, costs: [f64; 8]) {
+        self.sample_frames += frames;
+        for (sum, cost) in self.costs.iter_mut().zip(costs) {
+            *sum += cost * frames;
+        }
+    }
+
+    fn finish(&mut self, fallback: (f64, f64, f64)) -> ((f64, f64, f64), [f64; 8]) {
+        let w = std::mem::take(self);
+        let rates = if w.us > 0 {
+            let count = w.frames as f64;
+            (1e6 * count / w.us as f64, w.us as f64 / (1000.0 * count), w.draws as f64 / count)
+        } else {
+            fallback
+        };
+        (rates, w.costs.map(|v| v / w.sample_frames.max(1.0)))
+    }
+}
+
+#[test]
+fn scene_window_rates_cover_both_slow_and_fast_seconds() {
+    let mut w = RateWindow::default();
+    for _ in 0..20 { w.present(9000, 50_000); }
+    w.sample(20.0, [8.0; 8]);
+    for _ in 0..50 { w.present(2000, 20_000); }
+    w.sample(50.0, [1.0; 8]);
+    let ((fps, ms, draws), costs) = w.finish((50.0, 20.0, 2000.0));
+    assert_eq!((fps, ms, draws, costs), (35.0, 1000.0/35.0, 4000.0, [3.0; 8]));
+    assert_eq!(w.finish((1.0, 2.0, 3.0)), ((1.0, 2.0, 3.0), [0.0; 8]));
+}
+
 /// The frame rate, shown in the window's caption every second and logged
 /// every few seconds.
 struct Meter {
@@ -15804,7 +15911,8 @@ struct Meter {
     presented: Option<std::time::Instant>,
     intervals: Vec<u32>,
     // CPU time by preparation stage and the slow tail below the hitch cutoff.
-    stages: [u64; 7],
+    stages: [u64; 14],
+    rate: RateWindow,
     slow_frames: u32,
     heavy: SceneWindow,
     drive: crate::drive::Meter,
@@ -15827,7 +15935,8 @@ impl Meter {
             logged: now,
             presented: None,
             intervals: Vec::new(),
-            stages: [0; 7],
+            stages: [0; 14],
+            rate: RateWindow::default(),
             slow_frames: 0,
             heavy: SceneWindow::default(),
             drive: crate::drive::Meter::default(),
@@ -15854,10 +15963,20 @@ impl Meter {
         if times.len() >= 2 {
             if hitch_timing() {
                 let (early_jobs, early_chunks) = crate::list::thin_early_counts();
-                let [watch_us, lists_us, uploads_us, tail_us, thin_us, inline_us, sleep_us] = sums.map(|v| v / times.len() as u64);
+                let [watch_us, lists_us, uploads_us, tail_us, thin_us, inline_us, sleep_us, texture_us, query_us, gpu_wait_us, present_us, reflex_us, fg_us, frame_wait_us] = sums.map(|v| v / times.len() as u64);
+                let (shader_hits, shader_misses) = crate::shader_cache::stats();
+                let [native_mesh, native_vertex, native_compute, general_binds] = crate::draw::binding_counts();
+                let native_detail = crate::sharpen::native_dispatches();
                 tracing::info!(
+                    native_mesh, native_vertex, native_compute, general_binds, native_detail,
+                    paired_batches = crate::paired::total(),
+                    paired_runs = crate::paired::runs(), protected_batches = crate::paired::protected(),
+                    scaled_batches = crate::paired::scaled(),
+                    shader_hits, shader_misses, retained_stages = crate::draw::retained_stage_hits(),
                     frames = times.len(), over_40ms = slow, watch_us, lists_us, uploads_us, tail_us,
                     thin_us, inline_us, sleep_us, early_jobs, early_chunks, unique, repeated,
+                    texture_us, query_us, gpu_wait_us, present_us, reflex_us, fg_us, frame_wait_us,
+                    clock_sampling = crate::overlay::perf::clock_session().is_some(),
                     heavy_frames = heavy.frames, heavy_us = heavy.elapsed_us, heavy_40 = heavy.slow,
                     heavy_65 = heavy.severe, "frame preparation: mean us per frame and interval write counts"
                 );
@@ -15913,11 +16032,14 @@ impl Meter {
                 h_us[HITCH_PRESENT], h_us[HITCH_PREP_LISTS], h_us[HITCH_REFLEX],
             ]);
             self.intervals.push(dt_us);
+            self.rate.present(frame_draws, dt_us);
             if thresh > 0 {
+                if frame_draws >= 5000 { crate::drivercache::scene_started(); }
                 self.heavy.record(frame_draws, dt_us);
                 self.slow_frames += u32::from(dt_us >= 40_000);
                 for (sum, slot) in self.stages.iter_mut().zip([
                     HITCH_PREP_WATCH, HITCH_PREP_LISTS, HITCH_PREP_UPLOADS, HITCH_PREP_TAIL, HITCH_THIN_WAIT, HITCH_INLINE, HITCH_SLEEP,
+                    HITCH_TEXTURE_SEND, HITCH_WATCH_QUERY, HITCH_GPU_WAIT, HITCH_PRESENT, HITCH_REFLEX, HITCH_DLSSFG, HITCH_FRAME_WAIT,
                 ]) {
                     *sum += h_us[slot];
                 }
@@ -16008,6 +16130,7 @@ impl Meter {
         let indirect_count = crate::list::take_indirect();
         self.drive.drained(dropped_count, indirect_count);
         let indirect = indirect_count as f64 / frames;
+        self.rate.sample(frames, [cpu, gpu, copy_ms, copy_mb, back_ms, back_mb, dropped, indirect]);
         // A single lost draw can round to zero in the per-frame summary.
         // Reuse the same interval and counters without draining them twice.
         #[cfg(feature = "replay")]
@@ -16278,6 +16401,8 @@ impl Meter {
                 du2 = crate::resource::DEPTH_UNORDERED[2].load(Ordering::Relaxed),
                 du3 = crate::resource::DEPTH_UNORDERED[3].load(Ordering::Relaxed),
             );
+            let ((fps, ms, draws), [cpu, gpu, copy_ms, copy_mb, back_ms, back_mb, dropped, indirect]) =
+                self.rate.finish((fps, ms, draws));
             tracing::info!(
                 "{fps:.1} fps, {ms:.1} ms/frame ({cpu:.1} ms preparing: copies {copy_ms:.1} ms {copy_mb:.1} MB; {gpu:.1} ms \
                  on the GPU; {back_ms:.1} ms copying back {back_mb:.1} MB), {draws:.0} draws/frame; dropped per frame: \
@@ -16733,6 +16858,7 @@ impl Host {
                 Flags: swap_chain_flags().0 as u32,
                 ..Default::default()
             };
+            crate::framewarp::warm_present(&self.device);
             let swap_chain = if let Some(intel) =
                 crate::xefg::swap_chain(&factory, &self.device, &self.queues[crate::queues::GRAPHICS], hwnd, &desc)
             {
@@ -19660,43 +19786,37 @@ mod borderless_tests {
     }
 }
 
-/// Deduplicates upload buffers by key and sums each unique buffer's width
-/// once (larpcity/larp#5399).
-fn dedup_buffers_by_key<T>(
+// Hash only large batches. A run of copies usually shares a small
+// number of arenas. Existing COM references keep every later input
+// alive during iteration. The reaper still measures each unique hold.
+fn for_unique_buffer<T>(
     buffers: impl IntoIterator<Item = T>,
     mut key_of: impl FnMut(&T) -> usize,
-    mut bytes_of: impl FnMut(&T) -> usize,
-) -> (Vec<T>, usize) {
-    let mut seen = FastSet::default();
-    let mut unique = Vec::new();
-    let mut total_bytes = 0usize;
+    mut emit: impl FnMut(T),
+) {
+    let mut small = [0usize; 8];
+    let mut count = 0;
+    let mut spill = FastSet::default();
     for buffer in buffers {
-        if seen.insert(key_of(&buffer)) {
-            total_bytes = total_bytes.saturating_add(bytes_of(&buffer));
-            unique.push(buffer);
+        let key = key_of(&buffer);
+        if count < small.len() {
+            if small[..count].contains(&key) { continue; }
+            small[count] = key;
+            count += 1;
+        } else if spill.is_empty() {
+            if small.contains(&key) { continue; }
+            spill.reserve(16);
+            spill.extend(small);
+            spill.insert(key);
+        } else if !spill.insert(key) {
+            continue;
         }
+        emit(buffer);
     }
-    (unique, total_bytes)
 }
 
-/// Retires each distinct upload `ID3D12Resource` once, by raw COM pointer:
-/// uploads share arena buffers, and retiring the same buffer twice would
-/// count its `GetDesc().Width` twice for the reaper budget and drop it
-/// twice. The reaper (`renderopt::reap`) measures every resource it takes, so
-/// one retirement each counts each unique buffer's width once. `retire`
-/// itself is unchanged (larpcity/larp#5399).
 fn retire_unique_upload_buffers(buffers: impl IntoIterator<Item = ID3D12Resource>) {
-    let (unique, _bytes) = dedup_buffers_by_key(
-        buffers,
-        |b| b.as_raw() as usize,
-        |b| {
-            // SAFETY: live D3D12 buffer resource.
-            usize::try_from(unsafe { b.GetDesc() }.Width).unwrap_or(usize::MAX)
-        },
-    );
-    for buffer in unique {
-        retire(buffer);
-    }
+    for_unique_buffer(buffers, |b| b.as_raw() as usize, retire);
 }
 
 #[cfg(test)]
@@ -19734,7 +19854,30 @@ mod mip_texture_tests {
 
 #[cfg(test)]
 mod mips_retire_batch_tests {
-    use super::dedup_buffers_by_key;
+    use super::{completed_holds, for_unique_buffer};
+
+    #[test]
+    fn completion_keeps_pending_storage_and_respects_out_of_order_tags() {
+        let mut holds = vec![(7,1),(4,2),(5,3),(4,4)];
+        let cap = holds.capacity();
+        assert!(completed_holds(&mut holds, 3).is_empty());
+        assert_eq!(completed_holds(&mut holds, 4), [2,4]);
+        assert_eq!(holds, [(7,1),(5,3)]);
+        assert_eq!(holds.capacity(), cap);
+        assert_eq!(completed_holds(&mut holds, 7), [1,3]);
+        assert!(holds.is_empty());
+    }
+
+    #[test]
+    fn unique_arena_order_survives_spill_and_alternating_sources() {
+        for n in 0..129 {
+            let input: Vec<usize> = (0..n).flat_map(|i| [i,0,i,i/2]).collect();
+            let mut out = Vec::new();
+            for_unique_buffer(input, |b| *b, |v| out.push(v));
+            assert_eq!(out, (0..n).collect::<Vec<_>>());
+        }
+    }
+
 
     #[test]
     fn deduplicates_upload_buffers_and_counts_unique_bytes_once() {
@@ -19749,14 +19892,14 @@ mod mips_retire_batch_tests {
         let arena_c = Buf { ptr: 0x3000, bytes: 32 << 20 };
 
         let input = [arena_a, arena_a, own_b, arena_a, arena_c, own_b];
-        let (unique, total_bytes) = dedup_buffers_by_key(input, |b| b.ptr, |b| b.bytes);
+        let mut unique = Vec::new();
+        for_unique_buffer(input, |b| b.ptr, |b| unique.push(b));
+        let total_bytes = unique.iter().map(|b| b.bytes).sum::<usize>();
 
         assert_eq!(unique, vec![arena_a, own_b, arena_c]);
         assert_eq!(total_bytes, (32 + 12 + 32) << 20);
 
-        let (empty, empty_bytes) = dedup_buffers_by_key(Vec::<Buf>::new(), |b| b.ptr, |b| b.bytes);
-        assert!(empty.is_empty());
-        assert_eq!(empty_bytes, 0);
+        for_unique_buffer(Vec::<Buf>::new(), |b| b.ptr, |_| panic!("empty batch"));
     }
 }
 

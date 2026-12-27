@@ -71,6 +71,10 @@ pub fn ask(on: Option<bool>) {
 }
 
 pub fn asked() -> bool {
+    // Even a live F10 request must not start denoising an empty scene.
+    if crate::rt::off() {
+        return false;
+    }
     match ASKED_OVERRIDE.load(Relaxed) {
         1 => false,
         2 => true,
@@ -86,6 +90,9 @@ pub(crate) fn ready() -> bool {
 }
 
 pub fn status() -> String {
+    if crate::rt::off() {
+        return "Disabled for this launch. Enable scene ray tracing and restart.".to_owned();
+    }
     if !crate::dlss::rr_available() {
         return "Unavailable (NGX SuperSamplingDenoising missing; check bin/dlss/nvngx_dlssd.dll).".to_owned();
     }

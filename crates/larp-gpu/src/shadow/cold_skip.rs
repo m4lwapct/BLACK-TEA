@@ -37,76 +37,234 @@ pub(crate) fn fresh(taken: u64, write: u64) -> bool {
     taken != 0 && write <= taken
 }
 
-/// A journal shard's written pages (`page -> asking`) together with per-2 MiB
-/// chunk write marks when `LARP_COLD_SKIP` is active.
+// One ordered lookup covers the dirty bits, epochs and cold-skip mark of
+// an entire 2 MiB region. The key stays sparse even on a large address space.
+#[derive(Default)]
+struct Block {
+    mask: u32,
+    asks: [u64; CHUNK_PAGES],
+    mark: u64,
+    high: u64,
+    sub: Option<Box<Subpages>>,
+}
+
+// Only kernel-tracked regions need the extra 4 KiB history. Publish it
+// under the same shard guard as the 64 KiB epoch, never a second tree.
+#[derive(Default)]
+struct Subpages {
+    mask: u32,
+    prior: [u64; CHUNK_PAGES],
+    bits: [u16; CHUNK_PAGES],
+}
+
+impl Block {
+    #[inline]
+    fn selected(&self, base: usize, first: usize, last: usize) -> u32 {
+        let lo = first.saturating_sub(base);
+        let hi = (last - base).min(CHUNK_PAGES);
+        self.mask & (u32::MAX << lo) & (u32::MAX >> (CHUNK_PAGES - hi))
+    }
+}
+
 pub(crate) struct Written {
-    pages: BTreeMap<usize, u64>,
-    marks: BTreeMap<usize, u64>,
+    blocks: BTreeMap<usize, Box<Block>>,
     notes: u64,
 }
 
 impl Written {
-    /// Creates an empty journal shard.
     pub(crate) const fn new() -> Self {
-        Written {
-            pages: BTreeMap::new(),
-            marks: BTreeMap::new(),
-            notes: 0,
-        }
+        Self { blocks: BTreeMap::new(), notes: 0 }
     }
 
-    /// Notes `page` found written at `asking`, returning any prior asking.
+    #[cfg(test)]
     pub(crate) fn insert(&mut self, page: usize, asking: u64) -> Option<u64> {
         self.note(page, asking, mode() != 0)
     }
 
-    /// Clears tracked pages and chunk marks overlapping `[first, last)` in tests.
     #[cfg(test)]
     pub(crate) fn clear_range(&mut self, first: usize, last: usize) {
-        if first >= last {
-            return;
-        }
-        let keys: Vec<usize> = self.pages.range(first..last).map(|(&p, _)| p).collect();
-        for p in keys {
-            self.pages.remove(&p);
-        }
-        let chunks = first / CHUNK_PAGES..last.div_ceil(CHUNK_PAGES);
-        let mark_keys: Vec<usize> = self.marks.range(chunks).map(|(&c, _)| c).collect();
-        for c in mark_keys {
-            self.marks.remove(&c);
-        }
+        if first >= last { return }
+        self.blocks.retain(|&chunk, b| {
+            let base = chunk * CHUNK_PAGES;
+            if base < last && first < base + CHUNK_PAGES {
+                b.mask &= !b.selected(base, first, last);
+                if let Some(sub) = &mut b.sub { sub.mask &= b.mask; }
+                b.mark = 0;
+            }
+            b.mask != 0
+        });
     }
 
+    #[cfg(test)]
     fn note(&mut self, page: usize, asking: u64, mark: bool) -> Option<u64> {
+        self.record(page, asking, mark, None)
+    }
+
+    #[inline]
+    pub(crate) fn publish(&mut self, page: usize, asking: u64, kernel_mask: Option<u16>) -> Option<u64> {
+        self.record(page, asking, mode() != 0, kernel_mask)
+    }
+
+    fn record(&mut self, page: usize, asking: u64, mark: bool, kernel_mask: Option<u16>) -> Option<u64> {
+        let block = self.blocks.entry(page / CHUNK_PAGES).or_default();
         if mark {
             self.notes += 1;
-            self.marks.insert(page / CHUNK_PAGES, self.notes);
+            block.mark = self.notes;
         }
-        self.pages.insert(page, asking)
+        let offset = page % CHUNK_PAGES;
+        let bit = 1u32 << offset;
+        let prev = (block.mask & bit != 0).then_some(block.asks[offset]);
+        let before = prev.unwrap_or(0);
+        if let Some(bits) = kernel_mask {
+            let sub = block.sub.get_or_insert_with(Default::default);
+            if before != asking {
+                sub.mask |= bit;
+                sub.prior[offset] = before;
+                sub.bits[offset] = bits;
+            } else if sub.mask & bit != 0 {
+                sub.bits[offset] |= bits;
+            }
+        } else if let Some(sub) = &mut block.sub && sub.mask & bit != 0 {
+            // A whole-page write in this epoch dominates all partial ones.
+            if before != asking { sub.prior[offset] = before; }
+            sub.bits[offset] = u16::MAX;
+        }
+        block.mask |= bit;
+        block.asks[offset] = asking;
+        // Never use this upper bound as proof of a write. Epochs may arrive
+        // out of order and an overwritten maximum can be stale.
+        block.high = block.high.max(asking);
+        prev
     }
 
-    /// Appends `[first, last)` written `(page, asking)` entries into `out` and,
-    /// when `marks` is `Some`, appends the covering `(chunk, mark)` pairs.
+    #[inline]
+    fn scan(&self, first: usize, last: usize, mut visit: impl FnMut(usize, &Block) -> bool) -> bool {
+        if first >= last { return false }
+        let start = first / CHUNK_PAGES;
+        let end = (last - 1) / CHUNK_PAGES;
+        if start == end {
+            return self.blocks.get(&start).is_some_and(|b| visit(start, b));
+        }
+        self.blocks.range(start..=end).any(|(&c,b)| visit(c,b))
+    }
+
+    #[inline]
+    pub(crate) fn newer(&self, first: usize, last: usize, since: u64) -> bool {
+        self.any_matching(first, last, since, |_, w| w > since)
+    }
+
+    #[inline]
+    pub(crate) fn any_matching(&self, first: usize, last: usize, floor: u64, mut pred: impl FnMut(usize, u64) -> bool) -> bool {
+        self.scan(first, last, |chunk, block| {
+            if floor != 0 && block.high <= floor { return false }
+            let base = chunk * CHUNK_PAGES;
+            let mut mask = block.selected(base, first, last);
+            while mask != 0 {
+                let i = mask.trailing_zeros() as usize;
+                if pred(base + i, block.asks[i]) { return true }
+                mask &= mask - 1;
+            }
+            false
+        })
+    }
+
+    pub(crate) fn extend_subpages(&self, first: usize, last: usize, out: &mut Vec<(usize, u64, u64, u16)>) {
+        self.scan(first, last, |chunk, b| {
+            let Some(sub) = &b.sub else { return false };
+            let base = chunk * CHUNK_PAGES;
+            let mut mask = b.selected(base, first, last) & sub.mask;
+            out.reserve(mask.count_ones() as usize);
+            while mask != 0 {
+                let i = mask.trailing_zeros() as usize;
+                out.push((base + i, b.asks[i], sub.prior[i], sub.bits[i]));
+                mask &= mask - 1;
+            }
+            false
+        });
+    }
+
     pub(crate) fn extend_noted(
         &self,
         first: usize,
         last: usize,
-        marks: Option<&mut Vec<(usize, u64)>>,
+        mut marks: Option<&mut Vec<(usize, u64)>>,
         out: &mut Vec<(usize, u64)>,
     ) {
-        if let Some(marks) = marks {
-            let chunks = first / CHUNK_PAGES..last.div_ceil(CHUNK_PAGES);
-            marks.extend(self.marks.range(chunks).map(|(&c, &m)| (c, m)));
-        }
-        out.extend(self.pages.range(first..last).map(|(&p, &w)| (p, w)));
+        self.scan(first, last, |chunk, b| {
+            if b.mark != 0 && let Some(m) = marks.as_mut() {
+                m.push((chunk, b.mark));
+            }
+            let base = chunk * CHUNK_PAGES;
+            let mut mask = b.selected(base, first, last);
+            out.reserve(mask.count_ones() as usize);
+            while mask != 0 {
+                let i = mask.trailing_zeros() as usize;
+                out.push((base + i, b.asks[i]));
+                mask &= mask - 1;
+            }
+            false
+        });
     }
 }
 
-impl std::ops::Deref for Written {
-    type Target = BTreeMap<usize, u64>;
+#[test]
+fn journal_matches_page_tree_across_sparse_overlapping_and_reordered_writes() {
+    let mut actual = Written::new();
+    let mut plain = BTreeMap::new();
+    let mut marks = BTreeMap::new();
+    let mut seed = 97u64;
+    let mut count = 0;
+    for n in 0..10000 {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let p = ((seed >> 28) % 512) as usize + if n % 7 == 0 { 1 << 20 } else { 0 };
+        let epoch = seed % 173;
+        let mark = n % 4 != 0;
+        assert_eq!(actual.note(p, epoch, mark), plain.insert(p,epoch));
+        if mark { count += 1; marks.insert(p/32, count); }
+        if n % 53 == 0 {
+            actual.clear_range(p,p+13);
+            plain.retain(|&k,_| !(p..p+13).contains(&k));
+            marks.retain(|&k,_| !(p/32..(p+13).div_ceil(32)).contains(&k));
+        }
+        let hi = p + n % 82;
+        let (mut entries,mut hits) = (Vec::new(), Vec::new());
+        actual.extend_noted(p, hi, Some(&mut hits), &mut entries);
+        assert!(entries.into_iter().eq(plain.range(p..hi).map(|(&a,&b)| (a,b))));
+        if p < hi {
+            assert!(hits.into_iter().eq(marks.range(p/32..hi.div_ceil(32)).map(|(&a,&b)| (a,b))));
+        }
+        assert_eq!(actual.newer(p,hi,epoch),plain.range(p..hi).any(|(_, &v)| v > epoch));
+        assert_eq!(actual.any_matching(p,hi,0,|_,v| v==0), plain.range(p..hi).any(|(_, &v)| v==0));
+    }
+}
 
-    fn deref(&self) -> &Self::Target {
-        &self.pages
+#[test]
+fn subpage_history_matches_separate_map_across_whole_writes_and_sparse_gaps() {
+    let mut actual = Written::new();
+    let mut pages = BTreeMap::new();
+    let mut masks = BTreeMap::new();
+    let mut seed = 7u64;
+    for n in 1..16000 {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let page = ((seed >> 30) % 2048) as usize;
+        let now = seed % 29 + 1;
+        let before = pages.insert(page, now).unwrap_or(0);
+        let bits = (n % 3 != 0).then_some((seed >> 16) as u16);
+        actual.publish(page, now, bits);
+        if let Some(b) = bits {
+            if before != now {
+                masks.insert(page, (now,before,b));
+            } else if let Some((at,_,mask)) = masks.get_mut(&page) && *at == now {
+                *mask |= b;
+            }
+        } else if let Some(entry) = masks.get_mut(&page) {
+            *entry = (now,if entry.0 == now { entry.1 } else { before },u16::MAX);
+        }
+        if n%23==0 {
+            let mut out = Vec::new();
+            actual.extend_subpages(page, page+128, &mut out);
+            assert!(out.into_iter().eq(masks.range(page..page+128).map(|(&p,&(a,b,m))| (p,a,b,m))));
+        }
     }
 }
 
@@ -386,6 +544,6 @@ mod tests {
         noted.clear();
         w.extend_noted(0, 32, Some(&mut marks), &mut noted);
         assert_eq!(marks, [(0, 3)]);
-        assert_eq!(w.get(&33), Some(&9), "read as the map it holds");
+        assert!(w.any_matching(33, 34, 0, |p, w| (p, w) == (33, 9)));
     }
 }

@@ -6,6 +6,7 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    compile_native_hdr();
     let mut build = cc::Build::new();
     build
         .cpp(true)
@@ -34,5 +35,29 @@ fn main() {
     // MinGW needs libuuid.a for D3D12MA's IID_IUnknown (PR #356).
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
         println!("cargo:rustc-link-lib=uuid");
+    }
+}
+
+/// Ship the native HDR kernel with the binary. Never require DXC at game
+/// startup or load loose bytecode from a user's game directory.
+fn compile_native_hdr() {
+    use std::{env, path::PathBuf, process::Command};
+    const SOURCE: &str = "src/sharpen/native.hlsl";
+    println!("cargo:rerun-if-changed={SOURCE}");
+    println!("cargo:rerun-if-env-changed=DXC");
+    for (name, define) in [("native-hdr.dxil", "-DSCALED_SR=0"), ("scaled-hdr.dxil", "-DSCALED_SR=1")] {
+        let file = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(name);
+        let compiler = env::var_os("DXC").unwrap_or_else(|| "dxc.exe".into());
+        let result = Command::new(compiler)
+            .args(["-E", "main", "-T", "cs_6_0", "-O3", "-Qstrip_debug", "-Qstrip_reflect", "-Fo"])
+            .arg(&file).arg(define).arg(SOURCE).status();
+        match result {
+            Ok(status) => assert!(status.success(), "native HDR compilation failed"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && env::var_os("DXC").is_none() => {
+                println!("cargo:warning=DXC missing, using the existing HDR shader");
+                std::fs::write(&file, []).unwrap();
+            }
+            Err(e) => panic!("DXC could not start: {e}"),
+        }
     }
 }

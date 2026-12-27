@@ -19,6 +19,7 @@ mod submitzones;
 mod submitahead;
 pub mod adaptive;
 mod focus;
+mod paired;
 pub mod drive;
 pub mod framewaits;
 #[cfg(feature = "aftermath")]
@@ -82,6 +83,7 @@ mod copystat;
 pub use copystat::Counting;
 pub mod descriptor;
 pub mod device;
+mod bind_plan;
 mod draw;
 mod drivercache;
 pub mod dxgi;

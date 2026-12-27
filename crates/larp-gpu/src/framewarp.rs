@@ -1849,6 +1849,23 @@ impl FrameWarpEngine {
     }
 }
 
+// Only prepare device-only pipelines. NGX objects and size-dependent
+// render targets still belong to their original recording thread.
+pub(crate) fn warm_present(device: &ID3D12Device) {
+    static START: std::sync::Once = std::sync::Once::new();
+    START.call_once(|| {
+        let device = device.clone();
+        if !active() || edge_pad() == 0 { return; }
+        if let Err(error) = std::thread::Builder::new().name("tea-present-warm".into()).spawn(move || {
+            if latewarp_dll_path().is_some() {
+                margin::prime(&device);
+            }
+        }) {
+            tracing::warn!(%error, "present pipelines will initialize on demand");
+        }
+    });
+}
+
 static ENGINE: OnceLock<Mutex<FrameWarpEngine>> = OnceLock::new();
 
 /// Releases resolution-dependent Frame Warp textures before swapchain resize.

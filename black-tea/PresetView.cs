@@ -68,13 +68,14 @@ public partial class MainWindow
         var next=PreviewSettings();
         PlanTitle.Text=preset.Name+"   /   Launch preview";
         PlanDetails.Text=$"{next.Resolution}   ·   {next.UpscaleLabel}   ·   {Preferences.Caps[next.Cap]} FPS base cap\n"+
-            $"{(next.Model(gpu)=="series-s"?"Series S":"Series X")}   ·   Textures {Preferences.Details[next.Detail]}   ·   Draw distance {preset.Draw}\n"+
+            $"Textures {Preferences.Details[next.Detail]}   ·   Draw distance {preset.Draw}\n"+
             $"Crowds {preset.Population}   ·   Traffic {preset.Population}   ·   {Preferences.Scheduling[next.Schedule]} scheduling";
-        PlanCaution.Text=gpu.IsGtx?"Experimental GTX support. Missing DXR 1.1 can cause incomplete lighting.":
+        PlanCaution.Text=gpu.IsAmd?(next.ActualUpscaler=="fsr"?"Radeon preview · FSR ready. Check base FPS before enabling 2× FG.":"Radeon preview · Game TAAU. Install FSR in System & logs for optional upscaling."):
+            gpu.IsGtx?"Experimental GTX support. Missing DXR 1.1 can cause incomplete lighting.":
             NativeAA.IsChecked==true?"Native rendering can lower FPS and increase VRAM use.":
             previewTier>pick.Tier?"Above the recommendation. Watch memory and frame times in F9.":
             next.ActualUpscaler=="off"?"Game TAAU selected. DLSS requires an RTX GPU and the DLSS runtime.":
-            next.Resolution!=PcPresets.Outputs[preset.Output]?"Output limited by the display or console profile.":
+            next.Resolution!=PcPresets.Outputs[preset.Output]?"Output limited by the display.":
             "Check base FPS with F9 before enabling optional effects.";
         ApplyPreset.Content="Apply "+preset.Name;
         UndoPreset.IsEnabled=previous!=null && ReferenceEquals(applied,prefs);

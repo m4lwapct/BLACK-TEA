@@ -61,6 +61,13 @@ fn toggles() -> u32 {
     TOGGLES.load(Ordering::Acquire)
 }
 
+// The GPU busy estimate is consumed only by the detailed F9 panel.
+// A session change invalidates partial intervals, including Off -> Full.
+pub(crate) fn clock_session() -> Option<u32> {
+    let n = toggles();
+    (cfg!(feature = "diagnostics") || Size::of(n) == Size::Full).then_some(n)
+}
+
 /// Cycles the performance overlay: Off -> Compact -> Simple -> Full -> Off.
 pub fn toggle() {
     toggles();
@@ -68,6 +75,7 @@ pub fn toggle() {
     // is not shown after.
     let mut held = sampler::lock();
     let next = TOGGLES.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+    BUSY.store(f32::NAN.to_bits(), Ordering::Relaxed);
     match Size::of(next) {
         Size::Off => {
             *held = None;
@@ -634,23 +642,23 @@ mod sampler {
         if bytes >= 1 << 30 { format!("{:.1} GB", gb(bytes)) } else { format!("{} MB", bytes >> 20) }
     }
 
-    /// A pool's colour, harmonized with the VODKA launcher theme palette.
+    /// Different luminance levels keep adjacent pools legible.
     fn colour(pool: Pool) -> [u8; 3] {
         match pool {
-            Pool::Streamed => [0xf9, 0x73, 0x16],   // Ember orange
-            Pool::Textures => [0xfb, 0xbf, 0x24],   // Warm amber
-            Pool::Copies => [0x4a, 0xde, 0x80],     // Ready green
-            Pool::FedHeap => [0x38, 0xbd, 0xf8],    // Crisp sky
-            Pool::Geometry => [0xc0, 0x84, 0xfc],   // Soft violet
-            Pool::RayTracing => [0xf8, 0x71, 0x71], // Coral red
-            Pool::Bind => [0x2d, 0xd4, 0xbf],       // Teal
-            Pool::FrameGen => [0xf4, 0x72, 0xb6],   // Rose
-            Pool::Sharpen => [0x86, 0xef, 0xac],    // Mint
-            Pool::RayReconstruction => [0x81, 0x8c, 0xf8], // Periwinkle
-            Pool::Upload => [0xa3, 0xe6, 0x35],     // Lime
-            Pool::ReadBack => [0xd6, 0xb2, 0x8a],   // Sand
-            Pool::Diagnostics => [0xa8, 0x9f, 0x96],// Warm stone
-            Pool::AliasPool => [0xfd, 0xe0, 0x47],  // Bright gold
+            Pool::Streamed => [0xff, 0x47, 0x57],
+            Pool::Textures => [0xff, 0xb9, 0xbd],
+            Pool::Copies => [0xcb, 0x23, 0x3f],
+            Pool::FedHeap => [0xff, 0x83, 0x75],
+            Pool::Geometry => [0xa0, 0x44, 0x50],
+            Pool::RayTracing => [0xff, 0x71, 0x66],
+            Pool::Bind => [0xce, 0x91, 0x9b],
+            Pool::FrameGen => [0xf4, 0x2d, 0x48],
+            Pool::Sharpen => [0xe7, 0xb5, 0xbf],
+            Pool::RayReconstruction => [0xeb, 0x71, 0x84],
+            Pool::Upload => [0xbd, 0x49, 0x5c],
+            Pool::ReadBack => [0xff, 0xcb, 0xc2],
+            Pool::Diagnostics => [0xb8, 0x9a, 0x9a],
+            Pool::AliasPool => [0xff, 0x8a, 0x65],
         }
     }
 
@@ -711,14 +719,10 @@ mod sampler {
             // frame time; in a separate row, what the swap chain
             // was given while frame generation runs.
             let each = crate::dlssfg::generated_each();
-            let xess = crate::xefg::status().map(|(_, shown_each)| shown_each);
+            let xess = crate::xefg::presents();
             let shown = match (self.presents.front(), self.presents.back()) {
-                (Some(&(t0, c0)), Some(&(t1, c1))) if (each > 0 || xess.is_some()) && t1 > t0 => {
-                    let rate = (c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64();
-                    Some(match xess {
-                        Some(shown_each) => rate * f64::from(shown_each),
-                        None => rate,
-                    })
+                (Some(&(t0, c0)), Some(&(t1, c1))) if (each > 0 || xess) && t1 > t0 => {
+                    Some((c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64())
                 }
                 _ => None,
             };
@@ -739,13 +743,13 @@ mod sampler {
                 head.push(span(after, "FPS", Tone::Heading));
                 return Panel { columns: (after + 3).max(10), rows: vec![Row { band: Band::Head, spans: head }] };
             }
-            head.push(span(after, "BASE FPS", Tone::Heading));
+            head.push(span(after, "RENDER FPS", Tone::Heading));
             if n > 0 {
                 head.push(right(format!("{:.1} ms", sum / n as f32), Tone::Value));
             }
             let mut rows = vec![Row { band: Band::Head, spans: head }];
             if let Some(shown) = shown {
-                rows.push(line("With generation", format!("{shown:.0} FPS"), Tone::Rgb(super::super::ok_rgb())));
+                rows.push(line("Output + FG", format!("{shown:.0} FPS"), Tone::Rgb(super::super::ok_rgb())));
             }
             if let Some([rw, rh, ow, oh]) = crate::dlss::dispatch_sizes() {
                 rows.push(line("Render", format!("{rw}x{rh} > {ow}x{oh}"), Tone::Value));
@@ -790,7 +794,7 @@ mod sampler {
                     rows.push(line(label, "-", Tone::Dim));
                 }
             }
-            rows.push(Row { band: Band::Title, spans: vec![span(0, "SYSTEM", Tone::Heading), right("F9 / HIDE", Tone::Dim)] });
+            rows.push(Row { band: Band::Title, spans: vec![span(0, "SYSTEM  /  LOAD", Tone::Heading), right("F9 / HIDE", Tone::Dim)] });
             // The card's last second, from the frame line.
             let [busy, copied] = [&BUSY, &COPIED].map(|v| f32::from_bits(v.load(Ordering::Relaxed)));
             if !busy.is_nan() {

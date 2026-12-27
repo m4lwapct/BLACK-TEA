@@ -39,6 +39,27 @@ class Tests
     [STAThread]
     static void Main(string[] args)
     {
+        if(args.Length>=2 && args[0]=="--scan-only")
+        {
+            foreach(var path in args.Skip(1))
+            {
+                var scan=ShaderCleanup.Scan(new("Review",path),default);
+                Console.WriteLine(Path.GetFileName(Path.GetDirectoryName(path))+" "+scan.Files.Count+" errors="+scan.Unreadable);
+                foreach(var age in new[]{0,1,2,7,30})
+                    Console.WriteLine(age+"d "+ShaderCleanup.Size(scan.Files.Where(x=>x.Written<DateTime.UtcNow.AddDays(-age)).Sum(x=>x.Bytes)));
+            }
+            return;
+        }
+        if(args.Length>=2 && args[0]=="--review")
+        {
+            foreach(var file in args.Skip(1))
+            {
+                var review=SessionReview.Read(file);
+                var report=review.Stats ?? throw new InvalidDataException("No usable intervals");
+                Console.WriteLine($"{review.Policy} frames={report.ExactFrames} fps={report.HeavyFps:F3} slow={report.HeavySlow:F2}% severe={report.SevereFrames} mixed={report.SettingsChanged} {report.Counters} {report.RenderDetail}");
+            }
+            return;
+        }
         if(args.Contains("--child"))
         {
             if(args.Contains("--window"))
@@ -54,6 +75,7 @@ class Tests
         string tmp=Directory.CreateTempSubdirectory("black-tea-test-").FullName;
         try
         {
+            CleanupTests.Run(tmp,Check);
             var a=Path.Combine(tmp,"a");
             var b=Path.Combine(tmp,"b");
             var to=Path.Combine(tmp,"out","saves");
@@ -79,9 +101,13 @@ class Tests
             File.Delete(Path.Combine(dir,"1"));
             Reject(()=>Saves.Inspect(a),"missing payload");
             Check(Saves.Inspect(to).Same(first),"destination intact");
-            var gpu=Gpu.Detect();
+            // The NVIDIA environment assertions must also run on GPU-less CI workers.
+            // Only explicit local checks and previews may depend on the host's adapter and profile.
             int configIndex=Array.IndexOf(args,"--config-home");
-            var p=Preferences.Load(gpu,configIndex>=0 ? args[configIndex+1] : null);
+            bool local=args.Contains("--local-test") || configIndex>=0 || args.Contains("--test-nvml");
+            var gpu=local ? Gpu.Detect() : new Gpu("NVIDIA GeForce RTX 5080",16384);
+            var p=local ? Preferences.Load(gpu,configIndex>=0 ? args[configIndex+1] : null)
+                        : new Preferences("", "", "",0,0,2);
             Console.WriteLine($"GPU memory {gpu.MiB} MiB");
             Check(new Gpu("NVIDIA GeForce RTX 3080",10000).MaxGeneration==1 &&
                 new Gpu("NVIDIA GeForce RTX 4070 Ti",12000).MaxGeneration==2 &&
@@ -167,6 +193,13 @@ class Tests
             Check(!SessionReview.Read(sampleLog).IndirectStopped,"ignore unstarted indirect lists");
             File.AppendAllLines(sampleLog,["a list stopped at command 416 of 495 (op 5 ExecuteIndirect)"]);
             Check(SessionReview.Read(sampleLog).Detail().Contains("ExecuteIndirect"),"report a partially completed indirect list");
+            var fgLog=Path.Combine(tmp,"fg-sample.log");
+            File.WriteAllLines(fgLog,["MFG Unlocker: DLL loaded","DLSS frame generation: running status=0x0 presented_each=1 most_generated=5"]);
+            Check(SessionReview.Read(fgLog).Generation=="MFG loaded / Last DLSS-G sample 1x","loaded DLL does not imply active MFG");
+            File.AppendAllLines(fgLog,["DLSS frame generation: running status=0x0 presented_each=3 most_generated=5"]);
+            Check(SessionReview.Read(fgLog).Generation=="MFG loaded / Last DLSS-G sample 3x","display observed presentation sample");
+            File.WriteAllLines(fgLog,["MFG Unlocker: could not load the DLL"]);
+            Check(SessionReview.Read(fgLog).Generation=="MFG load failed","failed MFG diagnostics");
             int crashInput=Array.IndexOf(args,"--crash-log");
             if(crashInput>=0) Check(SessionReview.Read(args[crashInput+1]) is {Hung:true,DeviceLost:true,DredMissing:true},"actual device-hung log");
             var baseline=Engine.StartInfo(p with { Mode=2 },gpu,false,tmp);
@@ -213,9 +246,39 @@ class Tests
             var si=Engine.StartInfo(selected,card,false,tmp);
             Check(si.ArgumentList.Contains("series-s") && si.ArgumentList.Contains("-skipToIIS") && si.ArgumentList.Contains("4096") && si.Environment["LARP_RESOLUTION"]=="1920x1200","explicit profile, budgets and screen size");
             Check(si.Environment["LARP_OWNED"]=="9PN4LLBR8RCH,9PLVSSH8849X" && si.Environment["LARP_GAME_LANGUAGE"]=="en-US" && !env.ContainsKey("LARP_OWNED"),"optional content and language");
-            Check(Engine.StartInfo(selected,card,true,tmp).ArgumentList.Contains("fast") && selected.SetOption("console","Series X").Model(card)=="series-x","fast prep and profile selection");
+            Check(Engine.StartInfo(selected,card,true,tmp).ArgumentList.Contains("fast") && selected.SetOption("console","Series X").Model(card)=="series-s","fast prep and profile selection");
             var keyboard=Profile.Write(demo with {Bindings=new(){["MoveUp"]="Up",["SprintMode"]="holda"}},card,tmp);
             Check(Profile.Read(keyboard.KeysAt(tmp))["MoveUp"]=="Up" && Profile.Read(keyboard.KeysAt(tmp))["Prompts"]=="auto","keyboard edits preserve unmapped options");
+            var ampere=new Gpu("NVIDIA GeForce RTX 3060",12288);
+            var unlocked=Profile.WithValue(demo.SetOption("dlssInt8","m-int8"),"frame_generator","xess").ToggleMfg(true,ampere);
+            Check(unlocked.FG==2 && unlocked.MaxFG(ampere)==4 && unlocked.Generator=="dlss" && unlocked.Pick("dlssInt8")=="" && unlocked.ToggleMfg(false,ampere).FG==1,"RTX 30 MFG path and rollback");
+            Check(!unlocked.SetOption("dlssInt8","m-int8").Mfg && !unlocked.ToggleMfg(true,new Gpu("GTX 1660",6144)).Mfg,"INT8 and GTX protection");
+            var ampereRun=Engine.StartInfo(unlocked with {FG=4},ampere,false,tmp,verified);
+            Check(ampereRun.Environment["LARP_MFG_UNLOCKER"]==verified.Mfg && Profile.Values(unlocked with {FG=4},ampere)["frame_generation"]=="4x","RTX 30 launch request");
+            var ada=new Gpu("NVIDIA GeForce RTX 4070 Ti SUPER",16384);
+            var plainAda=(demo with {Mfg=false,FG=2}).Reset("frame_generation","frame_generator","upscaler");
+            Check(plainAda.MaxFG(ada)==2,"Ada native FG limit");
+            foreach(int multiplier in new[]{3,4}) {
+                var opt=plainAda.ToggleMfg(true,ada) with {FG=multiplier};
+                var adaHome=Path.Combine(tmp,"ada-"+multiplier);
+                var loaded=Profile.Write(opt,ada,adaHome);
+                loaded.Store(adaHome);
+                var restoredAda=Profile.Sync(Preferences.Load(ada,adaHome),adaHome);
+                Check(restoredAda.FG==multiplier && restoredAda.UnlockerSelected &&
+                    Profile.Read(Profile.SettingPath(loaded,adaHome))["frame_generation"]==multiplier+"x" &&
+                    Engine.StartInfo(restoredAda,ada,false,adaHome,verified).Environment["LARP_MFG_UNLOCKER"]==verified.Mfg,"Ada launch and round trip "+multiplier);
+                var intelFg=Profile.WithValue(restoredAda,"frame_generator","xess");
+                var xeEnv=Engine.StartInfo(intelFg,ada,false,adaHome,verified).Environment;
+                Check(!intelFg.Mfg && intelFg.Generator=="xess" && intelFg.ActualUpscaler=="dlss" && intelFg.FG==2 &&
+                    !xeEnv.ContainsKey("LARP_MFG_UNLOCKER") && xeEnv["LARP_XESS_FG"]=="2","Ada independent XeSS generation "+multiplier);
+            }
+            File.WriteAllLines(fgLog,["MFG Unlocker: DLL loaded","DLSS frame generation: running status=0x0 presented_each=2 most_generated=1 requested_x=4 configured_x=3 hudless=true"]);
+            Check(SessionReview.Read(fgLog).Generation=="MFG loaded / DLSS-G 4x requested / 3x configured / 2x last sample","Ada requested, accepted and reported output remain distinct");
+            var ultraTest=Profile.WithValue(demo.Focus(3),"draw_scale","75%").SetOption("rawReflections","On");
+            var ue=Engine.StartInfo(ultraTest,card,false,tmp);
+            var bestTest=Engine.StartInfo(ultraTest.Focus(4).SetOption("rawReflections",""),card,false,tmp);
+            Check(ue.ArgumentList.Contains("series-x") && ue.Environment["BLACK_TEA_ULTRA"]=="1" && ue.Environment["LARP_TEXTURE_DETAIL"]=="full" && ue.Environment["LARP_DRAW_SCALE"]=="1" && ue.Environment["LARP_TITLE_DENOISERS"]=="reflections","ULTRA and RAW");
+            Check(bestTest.ArgumentList.Contains("series-s") && !bestTest.Environment.ContainsKey("BLACK_TEA_ULTRA") && !bestTest.Environment.ContainsKey("LARP_TITLE_DENOISERS") && bestTest.Environment["BLACK_TEA_VRAM"]=="best","best stays independent of ultra and raw");
             var desktop=new Machine(new Gpu("NVIDIA GeForce RTX 5080",16384),32768,16,3840,2160);
             Check(Gpu.Parse("TEA_GPU\t10de\t8192\tdxgi\tNVIDIA GeForce RTX 4060\r\n") is {IsRtx:true,MiB:8192} &&
                 Gpu.Parse("TEA_GPU\t10de\t-1\tdxgi\tBad")==null,"GPU protocol");
@@ -226,7 +289,7 @@ class Tests
                 var plan=PcPresets.Apply(demo,pc,tier,true);
                 var actual=Profile.Values(plan,pc.Gpu);
                 Check(PcPresets.Recommend(pc).Tier==tier && plan.Resolution==PcPresets.Outputs[tier] &&
-                    plan.Model(pc.Gpu)==(tier>=3?"series-x":"series-s") && plan.ActualUpscaler=="dlss" &&
+                    plan.Model(pc.Gpu)==(tier==4?"series-x":"series-s") && plan.ActualUpscaler=="dlss" &&
                     !plan.Neural && !plan.Ray && !plan.Mfg && plan.FG==1 &&
                     Profile.Catalog.Where(o=>actual.ContainsKey(o.Key)).All(o=>o.Values.Contains(actual[o.Key])),
                     "preset "+PcPresets.Plans[tier].Name);
@@ -259,9 +322,9 @@ class Tests
                 PcPresets.Recommend(desktop,pressure with {AtBudget=null,Median=25}).Tier==3,"session headroom");
             var minimum=PcPresets.Apply(selected,desktop,0,false);
             var explicitX=PcPresets.Apply(demo.SetOption("console","Series X"),desktop,0,false);
-            Check(PcPresets.Apply(selected,desktop,4,true).Resolution=="2560x1440" && minimum.On("ultimateEdition") && explicitX.Model(card)=="series-x" &&
-                PcPresets.Apply(selected,desktop with {Width=1920,Height=1080},4,true).Model(card)=="series-s" &&
-                PcPresets.Apply(demo,desktop with {Width=1366,Height=768},4,true).Resolution=="1280x720","preserve console and edition, clamp display");
+            Check(PcPresets.Apply(selected,desktop,4,true).Resolution=="3840x2160" && minimum.On("ultimateEdition") && explicitX.Model(card)=="series-s" &&
+                PcPresets.Apply(selected,desktop with {Width=1920,Height=1080},4,true).Model(card)=="series-x" &&
+                PcPresets.Apply(demo,desktop with {Width=1366,Height=768},4,true).Resolution=="1280x720","ignore legacy console, preserve edition, clamp display");
             Check(!Engine.RequiresDlss(minimum,false) && minimum.ActualUpscaler=="off" &&
                 Engine.RequiresDlss(minimum with {Neural=true},false) && !Engine.RequiresDlss(demo,true),"optional DLSS runtime");
             var lowRam=new Dictionary<string,string?>{["LARP_KEEP_GRAPHICS_PIPELINES"]="1"};
@@ -334,6 +397,37 @@ class Tests
                 "hitch: frame interval exceeded threshold thin_wait_ms=16.2 thin_inline_ms=7.1 thin_sleep_ms=8.7"
             ])) is {PeakMiB:8700,HasWindowPeaks:true,MinRoomMiB:-1,CopyPeakMiB:84,CopyGapMiB:52,WorkerWaitHitches:1,InlineHitches:0},
                 "window peaks, paired copy costs, signed headroom and list timing breakdown");
+            using(var load=new GpuLoad()) {
+                foreach(uint x in new uint[]{95,100,101,93,97,90})load.Record(x);
+                var actual=load.Drain();
+                Check(actual==" device_busy_sum=475 device_busy_samples=5" && load.Drain()=="","reset device samples, ignore invalid values");
+                var traffic="frame preparation: mean us per frame frames=150 over_40ms=10 frame_wait_us=250 heavy_frames=120 heavy_us=4000000 heavy_40=10 heavy_65=2";
+                var light=traffic.Replace("heavy_frames=120","heavy_frames=10").Replace("frame_wait_us=250","frame_wait_us=25000");
+                Check(Report.Parse(example.Concat([traffic+actual,traffic+actual,light+actual.Replace("475","50")])) is
+                    {DeviceBusy:95,PacingWaitMs:0.25},"measure device use only with sustained heavy load");
+                Check(Report.Parse(example.Concat([traffic+actual,traffic+actual.Replace("475","900")]))?.DeviceBusy==null,
+                    "no estimate with invalid or insufficient utilization samples");
+                const string trace="the card's time by what ran (LARP_CARD_TIMES), the longest stretch in ms): between lists 7.119 (8.0, 5.000); layer: test 2.127 (1.0, 2.128); compute abc 1.100 (1.0, 1.100); the draws of all pipelines";
+                const string weighted="time by what ran (LARP_CARD_TIMES), per frame over 100 frames: the longest stretch in ms): first 4.00 (1.0, 5.0); second 1.00 (1.0, 1.5)";
+                var longer=weighted.Replace("100 frames","400 frames").Replace("4.00","0.50").Replace("1.00","2.00");
+                Check(Report.Parse(example.Concat([traffic,weighted,traffic,longer]))?.CostliestPass?.StartsWith("second")==true,
+                    "weight recurring GPU passes by frames represented rather than number of reports");
+                Check(Report.Parse(example.Concat([traffic,trace,traffic,trace]))?.CostliestPass?.StartsWith("layer: test")==true &&
+                    Report.Parse(example.Concat([traffic,trace,light,trace]))?.CostliestPass==null,"rank recurring GPU passes without counting gaps or menus");
+                if(args.Contains("--test-nvml")) {
+                    using var cancelMemory=new CancellationTokenSource(TimeSpan.FromSeconds(4));
+                    bool receivedMemory=false;
+                    var memoryTask=Task.Run(()=>GpuLoad.WatchMemory((total,used)=>{
+                        Console.WriteLine($"NVML memory sample {used}/{total} MiB");
+                        if(total>0 && used>=0 && used<=total){receivedMemory=true;cancelMemory.Cancel();}
+                    },cancelMemory.Token));
+                    load.Start();
+                    System.Threading.Thread.Sleep(3650);
+                    Check(memoryTask.Wait(1200) && receivedMemory,"VRAM watcher exits promptly");
+                    var readings=load.Drain();
+                    Check(readings.Contains("device_busy_samples="),"hardware NVML device "+readings);
+                }
+            }
             Check(Report.Parse(example.Take(5))==null,"insufficient samples");
             Check(Report.Parse(example.Concat(["card memory summary copy_live_mib=40 copy_kept_mib=64", "host GPU failure"])) is
                 {DeviceLost:true,CopyPeakMiB:64},"flag interrupted reports and separate retained copy memory");
@@ -341,20 +435,30 @@ class Tests
             Check(Report.Summary(tmp,demo,card).Contains("shared PSOs loaded 24") && !Report.Summary(tmp,demo with { Size=2 },card).Contains("FPS"),
                 "matched resolution only");
             Check(PcPresets.Recent(tmp,card)?.AtBudget==50 && PcPresets.Recent(tmp,desktop.Gpu)==null,"session adapter isolation");
-            File.WriteAllLines(Path.Combine(tmp,"rc1-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace("0.7.0-rc.5 |","0.7.0-rc.1 |") }.Concat(example));
-            File.WriteAllLines(Path.Combine(tmp,"old-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace("0.7.0-rc.5 |","0.5 |") }.Concat(example));
-            File.WriteAllLines(Path.Combine(tmp,"previous-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace("0.7.0-rc.5 |","0.5.1 |") }.Concat(example));
-            File.WriteAllLines(Path.Combine(tmp,"stable60-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace("0.7.0-rc.5 |","0.6.0 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"rc1-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace("0.8.0 |","0.7.0-rc.1 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"old-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace("0.8.0 |","0.5 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"previous-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace("0.8.0 |","0.5.1 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"stable60-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace("0.8.0 |","0.6.0 |") }.Concat(example));
             foreach(int focus in new[]{0,2})
                 File.WriteAllLines(Path.Combine(tmp,$"priority{focus}-play-0.log"),new[]{ Engine.Header(demo with {Mode=0,RenderFocus=focus},card) }.Concat(example));
+            var syncOn=demo.SetOption("vsync","On") with {NoTearing=false};
+            Check(Engine.Header(syncOn,card).Contains("PreventTearing False | VSync True") &&
+                Engine.StartInfo(syncOn,card,false,tmp).Environment["LARP_VSYNC"]=="1","distinguish VSync from tearing");
+            var oldSync=Engine.Header(demo with {Mode=0},card).Replace("0.8.0 |","0.7.0-rc.14 |")
+                .Replace(" | PreventTearing False | VSync False"," | Sync False");
+            File.WriteAllLines(Path.Combine(tmp,"rc14-play-0.log"),new[]{oldSync}.Concat(example));
+            var priorHeader=Engine.Header(demo with {Mode=0,RenderFocus=0},card).Replace("0.8.0 |","0.7.0-rc.29 |");
+            File.WriteAllLines(Path.Combine(tmp,"rc29-play-0.log"),new[]{priorHeader}.Concat(example));
             var comparison=Report.Summary(tmp,demo,card);
-            Check(comparison.Contains("rc.5   /   Graphics") && comparison.Contains("rc.5   /   FPS") &&
-                comparison.Contains("rc.5   /   Balanced"),"show all priorities without merging their frame rates");
+            Check(comparison.Contains("0.7.0-rc.29   /   FPS"),"v0.8.0 keeps RC29 sessions in the comparison");
+            Check(comparison.Contains("0.7.0-rc.14   /"),"read previous no-tearing label");
+            Check(comparison.Contains("0.8.0   /   Graphics") && comparison.Contains("0.8.0   /   FPS") &&
+                comparison.Contains("0.8.0   /   Balanced"),"show all priorities without merging their frame rates");
             var heavySample=System.Text.RegularExpressions.Regex.Replace(interval,@"over \d+ frames:", "over 100 frames:");
             var pairTest=Report.Parse(new[]{"frame preparation: frames=90 over_40ms=89",heavySample,"22 fps, 45.4 ms/frame () 5100 draws/frame",
                 "frame preparation: frames=100 over_40ms=3",heavySample,"32 fps, 31.2 ms/frame () 5500 draws/frame"}.Concat(example));
             Check(pairTest is {HeavyWindows:1, HeavySlow:3, HeavyFps:32},"pair high draw counts with matching interval lengths only");
-            Check(comparison.Contains("0.7.0-rc.1   /") && comparison.Contains("0.7.0-rc.5   /") && comparison.Contains("0.5.0   /") && comparison.Contains("0.5.1   /") && comparison.Contains("List stalls 1"),"A/B report matches old settings and separates releases");
+            Check(comparison.Contains("0.7.0-rc.1   /") && comparison.Contains("0.8.0   /") && comparison.Contains("0.5.0   /") && comparison.Contains("0.5.1   /") && comparison.Contains("List stalls 1"),"A/B report matches old settings and separates releases");
             var directTest=Report.Parse(new[]{
                 "frame preparation: frames=123 over_40ms=35 heavy_frames=60 heavy_us=3000000 heavy_40=30 heavy_65=2",
                 "frame preparation: frames=90 over_40ms=15 heavy_frames=40 heavy_us=1000000 heavy_40=10 heavy_65=1",
@@ -362,9 +466,9 @@ class Tests
             }.Concat(example));
             Check(directTest is {ExactFrames:100,HeavyFps:25,HeavySlow:40,SevereFrames:3,HeavyWindows:2},
                 "weight exact high-draw frames by elapsed time and reject invalid counts");
-            File.WriteAllLines(Path.Combine(tmp,"rc3-play-0.log"),new[]{ Engine.Header(demo with {Mode=0,RenderFocus=2},card).Replace("0.7.0-rc.5 |","0.7.0-rc.3 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"rc3-play-0.log"),new[]{ Engine.Header(demo with {Mode=0,RenderFocus=2},card).Replace("0.8.0 |","0.7.0-rc.3 |") }.Concat(example));
             Check(Report.Summary(tmp,demo,card).Contains("rc.3   /   Graphics"),"preserve RC3 render priority history");
-            var rc4=Engine.Header(demo with {Mode=0,RenderFocus=0},card).Replace("0.7.0-rc.5 |","0.7.0-rc.4 |");
+            var rc4=Engine.Header(demo with {Mode=0,RenderFocus=0},card).Replace("0.8.0 |","0.7.0-rc.4 |");
             File.WriteAllLines(Path.Combine(tmp,"rc4-play-0.log"),new[]{rc4}.Concat(example));
             File.WriteAllLines(Path.Combine(tmp,"rc4z-play-0.log"),new[]{rc4,"settings       menu: neural_rendering on -> off"}.Concat(example));
             var cleanAndEdited=Report.Summary(tmp,demo,card);
@@ -372,19 +476,127 @@ class Tests
                 "edited RC4 sessions do not displace unchanged sessions");
             using(var locked=new FileStream(Path.Combine(tmp,"zzz-play-0.log"),FileMode.Create,FileAccess.Write,FileShare.None))
                 Check(Report.Summary(tmp,demo,card)==cleanAndEdited,"a locked session does not block the rest of the report");
+            var log6=Path.Combine(tmp,"rc6-play-0.log");
+            File.WriteAllLines(log6,new[]{ Engine.Header(demo with {Mode=0,RenderFocus=2},card).Replace("0.8.0 |","0.7.0-rc.6 |").Replace("Focus Graphics","Focus Ultra"),
+                "generic.cpp:744[manageVRAM] Allocated 12161.66MB which is more than allowed by the VRAM budget 10928.93MB",
+                "streaming pressure: far streamed textures thinned to level 4 of 4 level=4 pool_mb=4115"}.Concat(example));
+            var pressureReview=SessionReview.Read(log6);
+            Check(pressureReview.Policy=="Ultra" && pressureReview.Stats is {BudgetWarning:true,MaxPressure:4} &&
+                Report.Summary(tmp,demo,card).Contains("rc.6   /   Ultra"),"RC6 Ultra pressure warnings survive missing memory windows");
+            Check(Report.Parse(example.Concat(new[]{"card memory summary ultra_samplers=31 secondary_bias_samplers=11"})) is {Filtered:31,Secondary:11},
+                "actual sampler changes appear in diagnostic records");
             var log5=Path.Combine(tmp,"rc5-play-0.log");
-            File.WriteAllLines(log5,new[]{Engine.Header(demo with {Mode=0,RenderFocus=2},card),"host GPU failure"}.Concat(example));
+            File.WriteAllLines(log5,new[]{Engine.Header(demo with {Mode=0,RenderFocus=2},card).Replace("0.8.0 |","0.7.0-rc.5 |"),"host GPU failure"}.Concat(example));
             Check(Report.Summary(tmp,demo,card).Contains("INTERRUPTED") && SessionReview.Read(log5).Policy=="Graphics",
                 "separate interrupted runs and retain RC5 priority");
+            var rx=Gpu.Parse("TEA_GPU\t1002\t16384\tdxr11\tAMD Radeon RX 9070 XT")!;
+            var rx6=Gpu.Parse("TEA_GPU\t1002\t8192\tdxr11\tAMD Radeon RX 6600")!;
+            var rtxPrefs=(demo with {Runtime=tmp,FG=4,Neural=true,Ray=true,Mfg=true,Boost=true}).SetOption("dlssInt8","auto-performance");
+            var amd=rtxPrefs.ForDevice(rx);
+            var radeonHome=Path.Combine(tmp,"device-profiles");
+            rtxPrefs.Store(radeonHome);
+            var originalRtx=File.ReadAllText(Path.Combine(radeonHome,"launcher.json"));
+            amd.Store(radeonHome);
+            Check(Preferences.Load(rx,radeonHome).RadeonProfile && File.ReadAllText(Path.Combine(radeonHome,"launcher.json"))==originalRtx,"Radeon settings preserve RTX profile");
+            Check(rx.IsAmd && rx.Family=="AMD Radeon" && PcPresets.Recommend(new(rx,32768,16,3840,2160)).Tier==4 &&
+                PcPresets.Recommend(new(rx6,32768,16,1920,1080)).Tier==2,"Radeon tiers use model and memory");
+            var radeonValues=Profile.Values(rtxPrefs,rx);
+            Check(radeonValues["upscaler"]==(Engine.FsrReady(tmp)?"fsr":"off") && radeonValues["neural_rendering"]=="off" &&
+                  radeonValues["frame_generator"]=="fsr" && radeonValues["frame_generation"]=="off" && radeonValues["reflex"]=="off" &&
+                  radeonValues["ray_reconstruction"]=="off" && !amd.Mfg,"migrate RTX-only options safely");
+            Check(!RadeonScheduling.UseOverlap(6,false) && RadeonScheduling.UseOverlap(8,true) &&
+                !RadeonScheduling.UseOverlap(8,false) && RadeonScheduling.UseOverlap(12,false),"physical core scheduling");
+            File.WriteAllLines(fgLog,["XeSS frame generation: XeLL low latency unavailable; using normal presentation"]);
+            Check(SessionReview.Read(fgLog).Generation=="XeSS FG unavailable","XeLL initialization failure is visible");
+            File.WriteAllLines(fgLog,["XeSS frame generation: its swap chain presents version=1.3 asked=4 most=2 multiplier=2",
+                "XeSS frame generation: 30.0 presents a second, 56.0 pictures shown"]);
+            Check(SessionReview.Read(fgLog).Generation=="XeSS 4x requested / 2x configured / 30.0 base / 56.0 output FPS","XeSS reports measured frames independently of request");
+            var fsr=Profile.WithValue(amd,"upscaler","fsr") with {FG=2};
+            foreach(int requested in new[]{2,3,4}) {
+                var xe=Profile.WithValue(fsr,"frame_generator","xess") with {FG=requested};
+                var e=Engine.StartInfo(xe,rx,false,tmp).Environment;
+                Check(xe.ForDevice(rx).FG==requested && e["LARP_XESS_FG"]==requested.ToString() &&
+                    !e.ContainsKey("LARP_MFG_UNLOCKER") && Profile.Values(xe,rx)["frame_generator"]=="xess" && xe.ActualUpscaler=="fsr","independent XeSS request "+requested);
+            }
+            Check(Engine.StartInfo(fsr.SetOption("asyncCompute","On"),rx,false,tmp).Environment["LARP_ASYNC_COMPUTE"]=="1" &&
+                Engine.StartInfo(fsr.SetOption("asyncCompute","On") with {Schedule=2},rx,false,tmp).Environment["LARP_ASYNC_COMPUTE"]=="0","Radeon scheduling override and recovery");
+            Check(fsr.ForDevice(rx).FG==2 && fsr.ForDevice(rx).ActualUpscaler=="fsr" && fsr.MaxFG(rx)==2,"Radeon FSR 2x remains selectable");
+            foreach(bool prepare in new[]{true,false}) {
+                var re=Engine.StartInfo(rtxPrefs,rx,prepare,tmp,new("dlss","sl","mfg",new(){["LARP_DLSS_INT8"]="on"})).Environment;
+                Check(Path.GetFileName(re["LARP_SHADER_REPLACE"])=="shader-radeon","separate AMD replacement set "+prepare);
+                Check(!re.Keys.Any(k=>k.StartsWith("LARP_NVIDIA")||k.Contains("DLSS")||k.Contains("MFG")||k.Contains("STREAMLINE")||k=="TEA_DRIVE_CASE"),"Radeon clean launch "+prepare);
+            }
             var baselineEnv=Engine.StartInfo(demo,card,false,tmp).Environment;
+            var disabled=rtxPrefs.SetOption("sceneRt","Off");
+            foreach(var adapter in new[]{card,rx})
+            foreach(var prepMode in new[]{true,false})
+            {
+                var normal=Engine.StartInfo(rtxPrefs,adapter,prepMode,tmp).Environment;
+                Check(normal["LARP_RT"]=="hardware" && !normal.ContainsKey("BLACK_TEA_RT_DISTANT_LIGHTS"),
+                    "default scene shadows "+adapter.Family+" preparation "+prepMode);
+                foreach(var choice in new[]{"Off","Reduced"})
+                {
+                    var reduced=rtxPrefs.SetOption("sceneRt",choice);
+                    var launch=Engine.StartInfo(reduced,adapter,prepMode,tmp).Environment;
+                    Check(launch["LARP_RT"]=="hardware" && launch["BLACK_TEA_RT_DISTANT_LIGHTS"]=="off" &&
+                        Profile.Values(reduced,adapter)["ray_reconstruction"]=="off",
+                        "keep lighting structures for "+choice+" on "+adapter.Family+" preparation "+prepMode);
+                }
+            }
+            var savedOff=Profile.Write(disabled,card,Path.Combine(tmp,"rt-off"));
+            Check(savedOff.Ray && !savedOff.UseRayReconstruction && savedOff.SetOption("sceneRt","").UseRayReconstruction &&
+                Engine.Header(savedOff,card).Contains("Scene RT Reduced"),"Reduced RT preserves saved RR choice and labels session");
+            Check(!baselineEnv.ContainsKey("BLACK_TEA_FSR_EDGES") &&
+                Engine.StartInfo(fsr,rx,false,tmp).Environment["BLACK_TEA_FSR_EDGES"]=="1" &&
+                !Engine.StartInfo(fsr.SetOption("fsrEdges","Manual"),rx,false,tmp).Environment.ContainsKey("BLACK_TEA_FSR_EDGES"),
+                "Radeon FSR edge guard is reversible and vendor scoped");
+            Check(Path.GetFileName(baselineEnv["LARP_SHADER_REPLACE"])=="shader-replace","preserve RC5 NVIDIA replacement set");
+            Check((demo with {RenderFocus=3}).FocusName=="Graphics" && Preferences.FocusNames.Length==5,"migrate prior Ultra priority to Graphics");
             foreach(int focus in new[]{0,1,2}) {
                 var focused=demo with {RenderFocus=focus};
                 var e=Engine.StartInfo(focused,card,false,tmp).Environment;
-                Check(e["BLACK_TEA_FOCUS"]==focused.FocusName && e.Count==baselineEnv.Count &&
-                    e.All(pair=>pair.Key=="BLACK_TEA_FOCUS" || baselineEnv[pair.Key]==pair.Value) &&
+                bool tiled=card.IsRtx && focused.Schedule!=2;
+                bool planned=(card.IsRtx || focus==0) && focused.Schedule!=2;
+                Check(e["BLACK_TEA_FOCUS"]==focused.FocusName && e.Count==baselineEnv.Count+(planned?1:0)-(baselineEnv.ContainsKey("BLACK_TEA_BIND_PLAN")?1:0) &&
+                    e.ContainsKey("BLACK_TEA_BIND_PLAN")==planned &&
+                    e.ContainsKey("LARP_SHARPEN_RCAS_TILE")==tiled &&
+                    e.All(pair=>pair.Key is "BLACK_TEA_FOCUS" or "LARP_SHARPEN_RCAS_TILE" or "BLACK_TEA_BIND_PLAN" || baselineEnv[pair.Key]==pair.Value) &&
                     Profile.Values(demo,card).OrderBy(x=>x.Key).SequenceEqual(Profile.Values(focused,card).OrderBy(x=>x.Key)) &&
                     !Engine.StartInfo(focused,card,true,tmp).Environment.ContainsKey("BLACK_TEA_FOCUS"),
-                    "only render priority changes "+focus);
+                    "render priority policy preserves the saved profile "+focus);
+            }
+            var priorFullRate=Environment.GetEnvironmentVariable("BLACK_TEA_FULL_RATE");
+            try {
+                Environment.SetEnvironmentVariable("BLACK_TEA_FULL_RATE","1");
+                Check(Engine.StartInfo(demo.Focus(0),card,false,tmp).Environment["BLACK_TEA_FULL_RATE"]=="1" &&
+                    !Engine.StartInfo(demo.Focus(0),card,true,tmp).Environment.ContainsKey("BLACK_TEA_FULL_RATE") &&
+                    !Engine.StartInfo(demo.Focus(1),card,false,tmp).Environment.ContainsKey("BLACK_TEA_FULL_RATE"),
+                    "full-rate override reaches only FPS gameplay");
+                Environment.SetEnvironmentVariable("BLACK_TEA_FULL_RATE","0");
+                Check(!Engine.StartInfo(demo.Focus(0),card,false,tmp).Environment.ContainsKey("BLACK_TEA_FULL_RATE"),
+                    "ignore disabled full-rate override");
+            } finally { Environment.SetEnvironmentVariable("BLACK_TEA_FULL_RATE",priorFullRate); }
+            foreach(var board in new[]{card,rx})
+            foreach(int priority in Enumerable.Range(0,5)) {
+                var policy=demo.Focus(priority) with {Schedule=0};
+                var normal=Engine.StartInfo(policy,board,false,tmp).Environment;
+                var recovery=Engine.StartInfo(policy with {Schedule=2},board,false,tmp).Environment;
+                var planPrep=Engine.StartInfo(policy,board,true,tmp).Environment;
+                const string key="BLACK_TEA_BIND_PLAN";
+                foreach (var nativeOption in new[]{"BLACK_TEA_NATIVE_HDR","BLACK_TEA_NATIVE_MESH"}) {
+                    Check(normal.ContainsKey(nativeOption)==board.IsRtx &&
+                        (!normal.ContainsKey(nativeOption) || normal[nativeOption]=="1") &&
+                        !recovery.ContainsKey(nativeOption) && !planPrep.ContainsKey(nativeOption),
+                        "native graphics scope "+nativeOption+" "+board.Name+" "+priority);
+                }
+                Check(normal.ContainsKey(key)==(board.IsRtx || priority is 0 or 4) &&
+                    (!normal.ContainsKey(key) || normal[key]=="1") &&
+                    !recovery.ContainsKey(key) && !planPrep.ContainsKey(key) &&
+                    normal["LARP_RESOLUTION"]==policy.Resolution,
+                    "binding plan scope "+board.Name+" "+priority);
+                Check(!normal.ContainsKey("BLACK_TEA_PIXEL_BUDGET") &&
+                    !planPrep.ContainsKey("BLACK_TEA_PIXEL_BUDGET"),
+                    "no scene override "+board.Name+" "+priority);
             }
             Check(SessionReview.ReadFault("larp: unhandled exception 0xc0000005 at larp-image-1234.dll+0xdbdb32 (read 0xe80: nothing mapped there)")?.Contains("read 0xe80")==true &&
                 SessionReview.ReadFault("larp: first-chance exception 0xc0000005 at larp-image-1234.dll+0xdbdb32 (read 0xe80: nothing mapped there)")==null,"identify guest fault without reporting handled exceptions");
@@ -406,8 +618,8 @@ class Tests
             Check(Report.CompareTrial(detailed) is {} delta && delta.Contains("+14") && delta.Contains("-14") &&
                 Report.CompareTrial(trial)==null && Report.CompareTrial(detailed.Replace("23.01","0.00"))==null &&
                 SessionReview.Read(logPath).Policy=="Adaptive","trial comparison, legacy logs and invalid times");
-            File.WriteAllLines(Path.Combine(tmp,"adaptive62-play-0.log"),new[]{ Engine.Header(adaptive,card).Replace("0.7.0-rc.5 |","0.6.2 |") }.Concat(example));
-            File.WriteAllLines(Path.Combine(tmp,"oldadaptive-play-0.log"),new[]{ Engine.Header(adaptive,card).Replace("0.7.0-rc.5 |","0.6.1 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"adaptive62-play-0.log"),new[]{ Engine.Header(adaptive,card).Replace("0.8.0 |","0.6.2 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"oldadaptive-play-0.log"),new[]{ Engine.Header(adaptive,card).Replace("0.8.0 |","0.6.1 |") }.Concat(example));
             var edits=new[]{detailed,"BLACK-TEA adaptive restarting after graphics edit",
                 "hitch: frame interval exceeded threshold graphics_edit=true dt_ms=72.1",
                 "hitch: frame interval exceeded threshold graphics_edit=false dt_ms=98.7",
@@ -416,7 +628,7 @@ class Tests
             Check(Report.Parse(example.Concat(edits)) is {EditPeakMiB:9200,EditExcessMiB:12,EditHitches:1,WorstEditMs:72.1,TrialComparison:null} &&
                 Report.Parse(example)!.EditSummary==null,"graphics edits use their own memory and hitch samples and invalidate stale trials");
             var ab=Report.Summary(tmp,adaptive,card);
-            Check(ab.Contains("0.6.2 Adaptive") && ab.Contains("0.6.1 Adaptive") && ab.Contains("0.6.0 Stable") && ab.Contains("0.7.0-rc.5 Adaptive") && ab.Contains("0.7.0-rc.5 Stable") && ab.Contains("0.5.1   /") && ab.Contains("26.42 / 26.11 / 23.01") &&
+            Check(ab.Contains("0.6.2 Adaptive") && ab.Contains("0.6.1 Adaptive") && ab.Contains("0.6.0 Stable") && ab.Contains("0.8.0 Adaptive") && ab.Contains("0.8.0 Stable") && ab.Contains("0.5.1   /") && ab.Contains("26.42 / 26.11 / 23.01") &&
                 SessionReview.Read(logPath).Detail().Contains("selected Hybrid") && Report.AdaptiveResult("BLACK-TEA adaptive winner=Serial fallback=unstable_load")!.Contains("unstable") &&
                 Report.AdaptiveResult("BLACK-TEA adaptive winner=unknown")==null,"adaptive diagnostics and matching Stable sessions");
             if(args.Contains("--local-test"))
@@ -437,15 +649,57 @@ class Tests
                 if(args.Contains("--verify-engine"))
                 {
                     var verifiedFiles=Engine.Prepare(p with {FG=2,Neural=true,Mfg=true,Ray=true},gpu);
+                    var customMfg=(p with {FG=1,Mfg=false}).SetOption("mfgUnlocker",verifiedFiles.Mfg!).ToggleMfg(true,ampere);
+                    var customFiles=Engine.Prepare(customMfg,ampere);
+                    Check(customFiles.Mfg==verifiedFiles.Mfg && Engine.StartInfo(customMfg,ampere,false,tmp,customFiles).Environment["LARP_MFG_UNLOCKER"]==verifiedFiles.Mfg,"verified RTX 30 custom MFG launch path");
+                    var sharedMfg=Path.Combine(p.Runtime,Engine.MfgFile);
+                    Check(Engine.VerifiedMfg(p.SetOption("mfgUnlocker",sharedMfg))==sharedMfg,"verified shared MFG 1.7.3 remains supported");
+                    Check(Engine.VerifiedMfg(p.SetOption("mfgUnlocker",fgLog))==null,"invalid explicit DLL cannot silently fall back");
+                    if(File.Exists(Path.Combine(Engine.Bin,Engine.MfgFile))) {
+                        Check(Engine.VerifiedMfg(p)==Path.Combine(Engine.Bin,Engine.MfgFile),"local MFG update preferred over legacy shared copy");
+                        Check(Engine.MfgReport(verifiedFiles).Contains("MFG plug-in=1.8.1."),"DLSS-G and MFG version reporting");
+                    }
+                    var adaMfg=p.ToggleMfg(true,ada) with {FG=4};
+                    var adaFiles=Engine.Prepare(adaMfg,ada);
+                    Check(adaFiles.Mfg==verifiedFiles.Mfg && adaFiles.Mfg!=null &&
+                        Engine.StartInfo(adaMfg,ada,false,tmp,adaFiles).Environment["LARP_MFG_UNLOCKER"]==adaFiles.Mfg,"verified RTX 40 optional MFG path");
+                    if(Engine.Installed(p.Runtime,@"xess\libxess_fg.dll")) {
+                        foreach(var chip in new[]{ada,rx}) {
+                            var xeProfile=Profile.WithValue(p.ForDevice(chip),"frame_generator","xess") with {FG=2};
+                            xeProfile=Profile.WithValue(xeProfile,"upscaler","xess");
+                            var xeRuntime=Engine.Prepare(xeProfile,chip);
+                            var xeStart=Engine.StartInfo(xeProfile,chip,false,tmp,xeRuntime).Environment;
+                            Check(xeStart["LARP_XESS_FG"]=="2" && File.Exists(Path.Combine(xeStart["LARP_XESS_PATH"]!,"libxess_fg.dll")) &&
+                                !xeStart.ContainsKey("LARP_MFG_UNLOCKER"),"verified XeSS runtime selection "+chip.Name);
+                        }
+                    }
                     var simulatedGtx=PcPresets.Apply(p,gtx,1,false);
                     var gtxFiles=Engine.Prepare(simulatedGtx,gtx.Gpu);
                     Check(gtxFiles.Dlss=="" && gtxFiles.Mfg==null &&
                         !Engine.StartInfo(simulatedGtx,gtx.Gpu,false,tmp,gtxFiles).Environment.ContainsKey("LARP_DLSS_PATH"),
                         "GTX runtime does not expose RTX models even when installed");
+                    var amdFiles=Engine.Prepare(p.ForDevice(rx),rx);
+                    Check(amdFiles.Streamline=="" && amdFiles.Dlss=="" && amdFiles.Mfg==null,"Radeon validates runtime without NVIDIA packages");
+                    // Exercise the fresh-setup path with just D3D12 installed next to the core.
+                    var onlyD3d=Directory.CreateDirectory(Path.Combine(tmp,"empty-runtime")).FullName;
+                    foreach(var adapter in new[]{rx6,Gpu.Parse("TEA_GPU\t1002\t12288\tdxr11\tAMD Radeon RX 7700 XT")!,rx})
+                    {
+                        var clean=(p with {Runtime=onlyD3d,FG=1}).ForDevice(adapter);
+                        clean=Profile.WithValue(clean,"upscaler","off");
+                        foreach(var preparingRadeon in new[]{false,true})
+                        {
+                            var files=Engine.Prepare(clean,adapter,preparingRadeon);
+                            var vars=Engine.StartInfo(clean,adapter,preparingRadeon,tmp,files).Environment;
+                            Check(files is {Dlss:"",Streamline:"",Mfg:null} &&
+                                vars["LARP_SHADER_REPLACE"]==Engine.Replacements(adapter) &&
+                                !vars.Keys.Any(x=>x.Contains("DLSS")||x.StartsWith("LARP_NVIDIA")||x.Contains("STREAMLINE")) &&
+                                !Engine.RequiresDlss(clean,preparingRadeon),"D3D12-only Radeon "+adapter.Name+" preparingRadeon="+preparingRadeon);
+                        }
+                    }
                     var device=Gpu.Probe(true);
                     Check(device.DeviceState=="dxr11" && device.Id==gpu.Id,"native adapter, D3D12 and DXR 1.1");
                     Check(verifiedFiles.Dlss==Path.Combine(p.Runtime,"dlss") && verifiedFiles.Streamline==Path.Combine(p.Runtime,"streamline") &&
-                        verifiedFiles.Mfg==Path.Combine(p.Runtime,Engine.MfgFile),"actual VODKA runtime hashes and paths, including NR/RR/MFG");
+                        verifiedFiles.Mfg!=null && verifiedFiles.Mfg==Engine.VerifiedMfg(p),"actual VODKA runtime hashes and paths, including NR/RR/MFG");
                     Check(p.Shared!=null && File.Exists(Path.Combine(p.Shared,"pipelines","drawn-pipelines.txt")),"auto-detect configured cache");
                     Console.WriteLine($"Detected flags MFG={p.Mfg}, NR={p.Neural}, FG={p.FG}, cache={p.Shared!=null}");
                     Check(File.Exists(Engine.Core),"runtime hashes and core");
@@ -522,6 +776,66 @@ class Tests
                     Check(window.Percent.Text=="100%" && window.Gauge.Data is EllipseGeometry,"complete progress ring");
                     window.ShowPage(13);
                     Check(window.PcCards.Children.Count==5 && window.PlanDetails.Text.Contains("FPS"),"PC preset page");
+                    var amdWindow=new MainWindow(rx,rtxPrefs,radeonHome);
+                    Check(amdWindow.RadeonChoices.Children.Count==3 && amdWindow.RtxRow.Visibility==Visibility.Collapsed &&
+                        !amdWindow.Boost.IsEnabled && amdWindow.Frames.Children.Count==2,"Radeon device-specific Play controls");
+                    ((System.Windows.Controls.RadioButton)amdWindow.RadeonChoices.Children[1]).IsChecked=true;
+                    Check(Preferences.Load(rx,radeonHome).ActualUpscaler=="fsr","Radeon quick switch selects FSR");
+                    ((System.Windows.Controls.RadioButton)amdWindow.RadeonChoices.Children[0]).IsChecked=true;
+                    Check(Preferences.Load(rx,radeonHome).ActualUpscaler=="off","Radeon quick switch restores TAAU");
+                    ((System.Windows.Controls.RadioButton)amdWindow.RadeonGenerator.Children[1]).IsChecked=true;
+                    Check(amdWindow.Frames.Children.Count==4,"XeSS request selector");
+                    ((System.Windows.Controls.RadioButton)amdWindow.Frames.Children[3]).IsChecked=true;
+                    ((System.Windows.Controls.RadioButton)amdWindow.RadeonChoices.Children[1]).IsChecked=true;
+                    if(args.Contains("--amd-preview")) {
+                        var surface=amdWindow.Surface;
+                        surface.Measure(new Size(1136,742));
+                        surface.Arrange(new Rect(0,0,1136,742));surface.UpdateLayout();
+                        var shot=new RenderTargetBitmap(1136,742,96,96,PixelFormats.Pbgra32);
+                        shot.Render(surface);
+                        var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(shot));
+                        using var dest=File.Create(Path.ChangeExtension(args[i+1],"radeon.png"));
+                        enc.Save(dest);
+                    }
+                    var stored=Preferences.Load(rx,radeonHome);
+                    Check(stored.FG==4 && stored.Generator=="xess" && stored.ActualUpscaler=="fsr","Radeon saves XeSS maximum independently");
+                    ((System.Windows.Controls.RadioButton)amdWindow.RadeonGenerator.Children[0]).IsChecked=true;
+                    Check(Preferences.Load(rx,radeonHome).FG==2,"returning to FSR restores the 2x ceiling");
+                    ((System.Windows.Controls.RadioButton)amdWindow.RadeonChoices.Children[0]).IsChecked=true;
+                    amdWindow.ShowPage(5);
+                    Check(amdWindow.Rows.Children.Count>=5,"Radeon upscaling page");
+                    static System.Windows.Controls.ComboBox FirstChoice(MainWindow view) =>
+                        (System.Windows.Controls.ComboBox)((System.Windows.Controls.Grid)((System.Windows.Controls.Border)view.Rows.Children[0]).Child).Children[1];
+                    FirstChoice(amdWindow).SelectedIndex=1;
+                    Check(!Preferences.Load(rx,radeonHome).EdgeControl(rx),"manual FSR edge selection persists");
+                    amdWindow.ShowPage(12);
+                    amdWindow.Close();
+                    var adaUiHome=Path.Combine(tmp,"ada-ui");
+                    var adaWindow=new MainWindow(ada,plainAda.SetOption("mfgUnlocker",fgLog),adaUiHome);
+                    Check(adaWindow.QuickGeneration.SelectedIndex==0 && adaWindow.Frames.Children.Count==2,"Ada UI native");
+                    adaWindow.Mfg.IsChecked=true;
+                    adaWindow.Mfg.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    ((System.Windows.Controls.RadioButton)adaWindow.Frames.Children[3]).IsChecked=true;
+                    Check(Preferences.Load(ada,adaUiHome).FG==4,"Ada UI unlocker 4x");
+                    adaWindow.QuickGeneration.SelectedIndex=2;
+                    var xeUi=Preferences.Load(ada,adaUiHome);
+                    Check(xeUi.Generator=="xess" && !xeUi.Mfg && xeUi.FG==2 && xeUi.ActualUpscaler=="dlss" &&
+                        adaWindow.Frames.Children.Count==2 && adaWindow.Mfg.IsChecked==false,"Ada UI XeSS FG independent of DLSS");
+                    adaWindow.QuickScaling.SelectedIndex=2;
+                    Check(Preferences.Load(ada,adaUiHome).ActualUpscaler=="xess","Ada UI XeSS SR");
+                    adaWindow.Close();
+                    var testHome=Path.Combine(tmp,"ampere");
+                    var oldMfg=Profile.WithValue(demo with {FG=1,Mfg=false},"frame_generator","xess").SetOption("mfgUnlocker",fgLog);
+                    var rtxWindow=new MainWindow(ampere,oldMfg,testHome);
+                    Check(rtxWindow.Mfg.IsEnabled,"custom MFG path enables selection before runtime validation");
+                    rtxWindow.Mfg.IsChecked=true;
+                    rtxWindow.Mfg.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    var enabledMfg=Preferences.Load(ampere,testHome);
+                    Check(enabledMfg.UnlockerSelected && enabledMfg.FG==2 && rtxWindow.Frames.Children.Count==4,"RTX 30 UI chooses DLSS and exposes multipliers");
+                    rtxWindow.Mfg.IsChecked=false;
+                    rtxWindow.Mfg.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    Check(Preferences.Load(ampere,testHome).FG==1 && rtxWindow.Frames.Children.Count==1,"RTX 30 UI restores native limit");
+                    rtxWindow.Close();
                     var fixture=new MainWindow(desktop.Gpu,demo,tmp);
                     fixture.machine=desktop;
                     fixture.ShowPage(13);
@@ -533,6 +847,18 @@ class Tests
                     Click(fixture.UndoPreset);
                     var restored=Preferences.Load(desktop.Gpu,tmp);
                     Check(!fixture.UndoPreset.IsEnabled && restored.Pick("pcPreset")=="" && restored.Size==demo.Size && restored.Mfg,"restore previous settings");
+                    fixture.ShowPage(6);
+                    var rawRow=(System.Windows.Controls.Border)fixture.Rows.Children[1];
+                    var rawPicker=(System.Windows.Controls.ComboBox)((System.Windows.Controls.Grid)rawRow.Child).Children[1];
+                    rawPicker.SelectedIndex=1;
+                    Check(Preferences.Load(desktop.Gpu,tmp).On("rawReflections"),"RAW reflections toggle stored");
+                    rawPicker.SelectedIndex=0;
+                    Check(!Preferences.Load(desktop.Gpu,tmp).On("rawReflections"),"RAW reflections toggle cleared");
+                    var rtChoice=FirstChoice(fixture);
+                    rtChoice.SelectedIndex=1;
+                    Check(Preferences.Load(desktop.Gpu,tmp).ReducedRt && !fixture.Ray.IsEnabled,"reduced scene RT stored and denoiser disabled");
+                    rtChoice.SelectedIndex=0;
+                    Check(!Preferences.Load(desktop.Gpu,tmp).ReducedRt,"hardware ray tracing restored");
                     fixture.ShowPage(0);
                     Click(fixture.HudLink);
                     var startupRow=(System.Windows.Controls.Border)fixture.Rows.Children[1];
@@ -543,9 +869,9 @@ class Tests
                     modePicker.SelectedIndex=0;
                     Check(!Preferences.Load(desktop.Gpu,tmp).Overlay,"turn startup overlay off from the launcher");
                     Click(fixture.HudLink);
-                    Check(fixture.Priorities.Children.Count==3 && fixture.Schedules.Children.Count==2,"three priorities and separate compatibility controls");
+                    Check(fixture.Priorities.Children.Count==5 && fixture.Schedules.Children.Count==2,"five priorities and separate compatibility controls");
                     var beforeFocus=Preferences.Load(desktop.Gpu,tmp);
-                    foreach(var idx in new[]{0,2,1})
+                    foreach(var idx in new[]{0,2,3,4,1})
                     {
                         ((System.Windows.Controls.RadioButton)fixture.Priorities.Children[idx]).IsChecked=true;
                         var selectedFocus=Preferences.Load(desktop.Gpu,tmp);
@@ -563,7 +889,53 @@ class Tests
                     Check(picker.Template.FindName("PART_Popup",picker)!=null && !string.IsNullOrEmpty(picker.Text),"selector supports opening and selected text");
                     window.ShowPage(0);
                 }
+                if(args.Contains("--all-pages"))
+                {
+                    var target=Path.Combine(tmp,"synthetic-cache");
+                    var dialog=new CleanupDialog(window,[new("Fixture",target)]);
+                    var load=dialog.Dispatcher.InvokeAsync(()=>dialog.Scan()).Task.Unwrap();
+                    var until=DateTime.UtcNow.AddSeconds(8);
+                    while(!load.IsCompleted && DateTime.UtcNow<until)
+                        dialog.Dispatcher.Invoke(()=>{}, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                    if(load.IsFaulted)throw load.Exception!;
+                    Check(load.IsCompletedSuccessfully && !dialog.CanClear,"no cache preselected on open");
+                    var check=dialog.SourceBox(0);
+                    check.IsChecked=true;
+                    check.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    Check(dialog.CanClear,"selection enables cleanup preview");
+                    var panel=(FrameworkElement)dialog.Content;
+                    panel.Measure(new Size(650,550));panel.Arrange(new Rect(0,0,650,550));panel.UpdateLayout();
+                    var shot=new RenderTargetBitmap(650,550,96,96,PixelFormats.Pbgra32);
+                    shot.Render(panel);
+                    var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(shot));
+                    using var dest=File.Create(Path.ChangeExtension(args[i+1],"cleanup.png"));
+                    enc.Save(dest);
+                }
                 var view=window.Surface;
+                var portrait=window.Portrait;
+                Check(portrait.Vertices>1000,"portrait is a volumetric mesh");
+                window.VideoMemory(16384,3500,false);
+                var cool=portrait.GlassAngle;
+                window.VideoMemory(16384,15600,false);
+                Check(portrait.GlassAngle>cool && window.MemoryBar.Width>155 && window.MemoryLabel.Text.Contains("VRAM"),"VRAM pressure changes pose and meter");
+                portrait.Rotate(100,-12);
+                Check(portrait.Angle==11 && portrait.Pitch>=-9,"portrait rotation stays bounded");
+                if(args.Contains("--amd-preview")) {
+                    view.Measure(new Size(1136,742));
+                    view.Arrange(new Rect(0,0,1136,742));
+                    view.UpdateLayout();
+                    var raised=new RenderTargetBitmap(1136,742,96,96,PixelFormats.Pbgra32);
+                    raised.Render(view);
+                    var frame=new PngBitmapEncoder();frame.Frames.Add(BitmapFrame.Create(raised));
+                    using var preview=File.Create(Path.ChangeExtension(args[i+1],"high.png"));
+                    frame.Save(preview);
+                }
+                portrait.Rotate(0,0);
+                window.VideoMemory(0,null,false);
+                Check(portrait.Angle==0 && window.MemoryTrack.Visibility!=Visibility.Visible,"portrait reset and unknown memory");
+                window.VideoMemory(window.machine.Gpu.MiB,null,false);
+                if(args.Contains("--demo"))window.VideoMemory(16384,5920,false);
+                Check(string.Join(",",window.NrSizes.Children.Cast<System.Windows.Controls.RadioButton>().Select(x=>x.Content))=="Auto,25%,50%,75%,100%","scale order");
                 view.Measure(new Size(1136,742));
                 view.Arrange(new Rect(0,0,1136,742));
                 view.UpdateLayout();
@@ -572,6 +944,39 @@ class Tests
                 var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(bitmap));
                 using var output=File.Create(args[i+1]);
                 png.Save(output);
+                portrait.Pose(4);
+                Check(portrait.Angle>4 && portrait.Angle<5,"slow 3D turn moves to the right");
+                portrait.Pose(12);
+                Check(portrait.Angle< -4 && portrait.Angle> -5,"slow 3D turn returns through center");
+                portrait.Rotate(11,5);
+                portrait.Pose(4);
+                Check(portrait.Angle==11,"idle respects manual yaw limits");
+                portrait.Rotate(0,0);
+                portrait.AllowMotion(false);
+                Check(!portrait.IsDrifting,"background launcher suspends idle work");
+                Check(!window.InvitationVisible && window.Workspace.IsEnabled,"no dialog on an isolated preview");
+                window.InviteOnce(false);
+                Check(window.InvitationVisible && !window.Workspace.IsEnabled &&
+                    MainWindow.ChannelUrl=="https://t.me/blacktea_vi" &&
+                    window.JoinInvite.ToolTip.ToString()==MainWindow.ChannelUrl,"invitation shows the official Telegram channel");
+                view.Measure(new Size(1136,742));
+                view.Arrange(new Rect(0,0,1136,742));
+                view.UpdateLayout();
+                Check(window.InviteCard.ActualHeight is >300 and <650 && window.JoinInvite.ActualWidth>=210 &&
+                    window.LaterInvite.ActualWidth>=110,"invitation fits and offers two clear actions");
+                var popup=new RenderTargetBitmap(1136,742,96,96,PixelFormats.Pbgra32);
+                popup.Render(view);
+                var invitePng=new PngBitmapEncoder();invitePng.Frames.Add(BitmapFrame.Create(popup));
+                using(var shot=File.Create(Path.ChangeExtension(args[i+1],"invite.png")))invitePng.Save(shot);
+                window.LaterInvite.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                Check(!window.InvitationVisible && window.Workspace.IsEnabled,"Not now restores launcher controls");
+                window.InviteOnce(false);
+                Check(!window.InvitationVisible,"does not repeat when restoring this window");
+                var nextLaunch=new MainWindow(gpu,p,tmp);
+                nextLaunch.InviteOnce(false);
+                Check(nextLaunch.InvitationVisible,"fresh launch offers a new invitation");
+                nextLaunch.CloseInvite.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                Check(!nextLaunch.InvitationVisible && nextLaunch.Workspace.IsEnabled,"close also dismisses the invitation");
             }
             Console.WriteLine($"Passed {checks} checks.");
         }

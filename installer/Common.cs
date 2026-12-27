@@ -14,15 +14,33 @@ static class Product {
     internal static readonly string Roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
 #if FIXTURE
     internal static readonly string Sandbox = Environment.GetEnvironmentVariable("TEA_FIXTURE_ROOT");
-    internal static readonly string Root = Path.Combine(Sandbox, @"Programs\BLACK-TEA");
+    internal static string Root = Path.Combine(Sandbox, @"Programs\BLACK-TEA");
     internal static readonly string Start = Path.Combine(Sandbox, "Start", Id+".lnk");
     internal static readonly string Desktop = Path.Combine(Sandbox, "Desktop", Id+".lnk");
 #else
-    internal static readonly string Root = Path.Combine(Local,"Programs",Id);
+    internal static string Root = RegisteredRoot();
+    static string RegisteredRoot() {
+        string saved=Registry.GetValue(@"HKEY_CURRENT_USER\"+Key,"InstallLocation",null) as string;
+        if(!String.IsNullOrEmpty(saved) && Path.IsPathRooted(saved) && String.Equals(Path.GetFileName(saved),Id,StringComparison.OrdinalIgnoreCase)
+            && File.Exists(Path.Combine(saved,RemoveExe)))return Path.GetFullPath(saved);
+        return Path.Combine(Local,"Programs",Id);
+    }
     internal static readonly string Start = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs),Id+".lnk");
     internal static readonly string Desktop = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),Id+".lnk");
 #endif
     internal const string Key = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\BLACK-TEA";
+    internal static void ChooseRoot(string directory) {
+        if(String.IsNullOrWhiteSpace(directory)||!Path.IsPathRooted(directory))throw new IOException("Select a local folder.");
+        string path=Path.GetFullPath(directory);
+        if(path.Length<3 || path[1]!=':' || path[2]!='\\')throw new IOException("Select a local drive.");
+        if(path.Length>3)path=path.TrimEnd('\\');
+        if(!String.Equals(Path.GetFileName(path),Id,StringComparison.OrdinalIgnoreCase))path=Path.Combine(path,Id);
+        if(path.Length>174 || File.Exists(path))throw new IOException("Choose a shorter, available folder.");
+        for(var dir=new DirectoryInfo(path);dir!=null;dir=dir.Parent)Plain(dir.FullName);
+        if(String.Equals(path,Path.Combine(Local,Id),StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Choose a folder outside the BLACK-TEA settings directory.");
+        Root=path;
+    }
     internal static string Target {get {return Path.Combine(Root,Launcher);}}
     internal static Stream Resource(string name) {
         var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream(name);

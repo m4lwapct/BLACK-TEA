@@ -25,8 +25,19 @@ fn translate_material_pipeline_stages() {
         .filter(|s| !s.starts_with('#'))
         .flat_map(str::split_ascii_whitespace)
         .collect();
-    emit::set_host_nvidia(true);
-    emit::set_host_max_wave(32);
+    // Process-local translation policy only. No device or driver is emulated.
+    let profile = std::env::var("BLACK_TEA_TEST_DEVICE").unwrap_or_else(|_| "nvidia".into());
+    let amd = match profile.as_str() {
+        "nvidia" => false,
+        "rdna2" | "rdna3" | "rdna4" => true,
+        other => panic!("unknown device profile {other}"),
+    };
+    emit::set_host_amd(amd);
+    emit::set_host_nvidia(!amd);
+    emit::set_host_max_wave(if amd { 64 } else { 32 });
+    emit::set_host_rdna2(profile == "rdna2");
+    emit::set_host_rx_9000(0x1002, if profile == "rdna4" { 0x7550 } else { 0 });
+    println!("Offline material translation for {profile}");
     let mut targets = HashSet::new();
     let mut count = 0;
     let mut matches = 0;

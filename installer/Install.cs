@@ -12,7 +12,7 @@ using Microsoft.Win32;
 
 static class Install {
     internal static readonly Dictionary<string,string> Runtime=Product.Manifest("runtime");
-    internal static readonly string Uninstaller=Path.Combine(Product.Root,Product.RemoveExe);
+    internal static string Uninstaller {get {return Path.Combine(Product.Root,Product.RemoveExe);}}
     internal static bool Existing {get {return File.Exists(Uninstaller);}}
     internal static bool HasDesktop {
         get {
@@ -32,7 +32,7 @@ static class Install {
                 }
         }
         }catch(UnauthorizedAccessException){}catch(System.Security.SecurityException){}
-        return devices.OrderByDescending(n=>n.Contains("RTX")?2:n.Contains("NVIDIA")?1:0).FirstOrDefault()??"Detected at first launch";
+        return devices.OrderByDescending(n=>n.Contains("RTX")?2:n.Contains("Radeon RX")?1:0).FirstOrDefault()??"Detected at first launch";
     }
     internal static readonly string VodkaHome=Path.Combine(Product.Roaming,"app.skuza.vodka");
     internal static readonly string VodkaConfig=Path.Combine(VodkaHome,"launcher-config.json");

@@ -13,7 +13,9 @@ partial record Gpu
     internal string Vendor {get;init;}="unknown";
     internal bool IsRtx=>Regex.IsMatch(Name,@"\bRTX\b",RegexOptions.IgnoreCase);
     internal bool IsGtx=>Regex.IsMatch(Name,@"\bGTX\b",RegexOptions.IgnoreCase);
-    internal string Family=>IsRtx?"NVIDIA RTX":IsGtx?"NVIDIA GTX":Vendor=="10de"?"NVIDIA":Vendor=="unknown"?"GPU unknown":"Other GPU";
+    internal bool IsAmd=>Vendor.Equals("1002",StringComparison.OrdinalIgnoreCase) ||
+        (Vendor=="unknown" && Name.Contains("Radeon",StringComparison.OrdinalIgnoreCase));
+    internal string Family=>IsAmd?"AMD Radeon":IsRtx?"NVIDIA RTX":IsGtx?"NVIDIA GTX":Vendor=="10de"?"NVIDIA":Vendor=="unknown"?"GPU unknown":"Other GPU";
     internal string Id=>Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(Name)))[..12];
     internal static Gpu? Parse(string result)
     {
@@ -21,7 +23,7 @@ partial record Gpu
         {
             var f=row.Trim().Split('\t');
             if(f.Length==5 && f[0]=="TEA_GPU" && f[4].Length>0 && int.TryParse(f[2],out int mem) && mem>=0)
-                return new(f[4],mem){Vendor=f[1],DeviceState=f[3]};
+                return new(f[4],mem){Vendor=f[1].ToLowerInvariant(),DeviceState=f[3]};
         }
         return null;
     }
@@ -88,4 +90,35 @@ record Machine(Gpu Gpu,int RamMiB,int Threads,int Width,int Height)
         finally{if(old!=IntPtr.Zero)SetThreadDpiAwarenessContext(old);}
     }
     public string Summary=>$"{Gpu.Family}   /   {(Gpu.MiB>0?$"{Gpu.MiB/1024.0:0.#} GB VRAM":"VRAM unknown")}   /   {RamMiB/1024.0:0} GB RAM   /   {Threads} threads";
+}
+
+// Radeon preview. Use physical core classes rather than counting SMT siblings.
+// Keep manual On and Recovery independent of the topology recommendation.
+static class RadeonScheduling
+{
+    internal static readonly Lazy<bool> Auto=new(Detect);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool GetLogicalProcessorInformationEx(int relation,[Out] byte[]? data,ref uint bytes);
+
+    internal static bool UseOverlap(int fast,bool hybrid)=>fast>=(hybrid?8:12);
+
+    static bool Detect()
+    {
+        uint bytes=0;
+        GetLogicalProcessorInformationEx(0,null,ref bytes);
+        if(bytes is <10 or >1048576)return false;
+        var data=new byte[bytes];
+        if(!GetLogicalProcessorInformationEx(0,data,ref bytes))return false;
+        var classes=new List<byte>();
+        for(int pos=0;pos+10<=bytes;)
+        {
+            int length=BitConverter.ToInt32(data,pos+4);
+            if(length<10 || length>bytes-pos)return false;
+            if(BitConverter.ToInt32(data,pos)==0)classes.Add(data[pos+9]);
+            pos+=length;
+        }
+        if(classes.Count==0)return false;
+        byte high=classes.Max();
+        return UseOverlap(classes.Count(c=>c==high),classes.Any(c=>c!=high));
+    }
 }

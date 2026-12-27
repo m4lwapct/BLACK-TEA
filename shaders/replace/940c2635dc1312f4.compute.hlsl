@@ -452,7 +452,9 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         const int    stepX    = select(cellDiff.x < 0.0f, -1, select(cellDiff.x > 0.0f, 1, 0));
         const int    stepY    = select(cellDiff.y < 0.0f, -1, select(cellDiff.y > 0.0f, 1, 0));
 
-        [loop]
+        // Expose the four fixed offsets and two optional fallback cells.
+        // Leave the inner traversal dynamic to honor each cell's depth.
+        [unroll]
         for (uint pass = 0u; pass < 6u; ++pass)
         {
             if ((pass >= 4u) & (risWeightSum != 0.0f))
@@ -506,18 +508,18 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                         risIdx = (int)probeIdx;
                     }
 
-                    uint  minSlot = 0u;
-                    float minW    = topWeight.x;
-                    if (topWeight.y < minW) { minSlot = 1u; minW = topWeight.y; }
-                    if (topWeight.z < minW) { minSlot = 2u; minW = topWeight.z; }
-                    if (topWeight.w < minW) { minSlot = 3u; minW = topWeight.w; }
-
+                    // Only positive weights enter the reservoir. Prefix minima
+                    // select its first lightest slot, even when empty slots tie.
+                    float xy = min(topWeight.x, topWeight.y);
+                    float xyz = min(xy, topWeight.z);
+                    float minW = min(xyz, topWeight.w);
                     float key = exp2(log2(u) / w);
-                    if (key > minW)
-                    {
-                        topIdx    = select(uint4(0u, 1u, 2u, 3u) == minSlot, (int)probeIdx, topIdx);
-                        topWeight = select(uint4(0u, 1u, 2u, 3u) == minSlot, w,             topWeight);
-                    }
+                    bool4 winner = bool4(topWeight.x == minW,
+                        (topWeight.x > minW) & (xy == minW),
+                        (xy > minW) & (xyz == minW), xyz > minW);
+                    bool4 take = and(winner, key > minW);
+                    topIdx = select(take, (int)probeIdx, topIdx);
+                    topWeight = select(take, w, topWeight);
                 }
 
                 if ((pWord0 & 0x80000000u) == 0u)
@@ -598,30 +600,24 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     float  shWSum     = 0.0f;
     float3 fallbackSh = 0.0f;
 
-    [loop]
-    for (uint k = 0u; k < 5u; ++k)
+    // Fold the fallback into the first visit if the reservoir is empty.
+    // Never sample a missing slot. Keep the same four-slot summation order.
+    bool empty = !any(and(topWeight > 0.0f, topIdx != -1));
+    [unroll]
+    for (uint k = 0u; k < 4u; ++k)
     {
-        bool isFallback = (k == 4u);
-        int pid = select(k == 0u, topIdx.x,
-                  select(k == 1u, topIdx.y,
-                  select(k == 2u, topIdx.z,
-                  select(k == 3u, topIdx.w, selectedProbe))));
-        float pw = select(k == 0u, topWeight.x,
-                   select(k == 1u, topWeight.y,
-                   select(k == 2u, topWeight.z,
-                   select(k == 3u, topWeight.w, 0.0f))));
-        bool active = select(isFallback, shWSum == 0.0f, (pw > 0.0f) & (pid != -1));
-        if (active)
+        float pw = topWeight[k];
+        bool useFallback = empty & (k == 0u);
+        int pid = select(useFallback, selectedProbe, topIdx[k]);
+        if (useFallback | ((pw > 0.0f) & (pid != -1)))
         {
             float3 rgb = eval_probe_sh(shBase, pid, shB);
-            if (isFallback)
-            {
+            if (useFallback)
                 fallbackSh = rgb;
-            }
             else
             {
                 float3 comp = select(rgb > 1.0f, sqrt(rgb), rgb);
-                shAcc  = mad(comp, pw, shAcc);
+                shAcc = mad(comp, pw, shAcc);
                 shWSum += pw;
             }
         }
@@ -782,7 +778,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         float3 basisY  = float3(ab, mad(a, pN.y, -s), pN.y);
         float2 tileXY  = float2((float)((asuint(selectedProbe) << 3u) & 2040u), (float)((asuint(selectedProbe) >> 5u) & 134217720u));
 
-        [loop]
+        [unroll]
         for (uint sp = 0u; sp < 2u; ++sp)
         {
             if (select(sp == 0u, !doSpec1, !doSpec2))

@@ -11,6 +11,7 @@ pub(super) enum Mode {
     Base,
     Balanced,
     Fast,
+    Best,
 }
 
 #[derive(Clone, Copy)]
@@ -22,6 +23,7 @@ pub(super) struct Policy {
 pub(super) static POLICY: LazyLock<Policy> = LazyLock::new(|| {
     let mode = match std::env::var("BLACK_TEA_VRAM").as_deref() {
         Ok("balanced") => Mode::Balanced,
+        Ok("best") => Mode::Best,
         Ok("fast") => Mode::Fast,
         _ => Mode::Base,
     };
@@ -46,6 +48,9 @@ impl Policy {
     }
 
     pub(super) fn margin(self, budget: u64) -> u64 {
+        if self.mode == Mode::Best {
+            return self.scale(budget, if self.frame_gen { 64 * MIB } else { 0 });
+        }
         let base = if self.mode == Mode::Fast { 256 } else { 128 };
         self.scale(budget, (base + if self.frame_gen { 128 } else { 0 }) * MIB)
     }
@@ -57,7 +62,7 @@ impl Policy {
         if !self.frame_gen && !active {
             return original;
         }
-        let room = if self.mode == Mode::Fast { 512 } else { 384 };
+        let room = if self.mode == Mode::Best { 192 } else if self.mode == Mode::Fast { 512 } else { 384 };
         original.max(self.scale(budget, room * MIB))
     }
 
@@ -69,6 +74,15 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn best_keeps_driver_and_startup_floors() {
+        let p = Policy { mode: Mode::Best, frame_gen: true };
+        assert!(p.reuse_reads() && p.compact_heaps(10 * GIB));
+        assert_eq!(p.margin(10 * GIB), 64 * MIB);
+        assert_eq!(p.placement(8 * GIB, true, 512 * MIB), 512 * MIB);
+        assert_eq!(Policy { frame_gen: false, ..p }.margin(8 * GIB), 0);
+    }
+
     #[test]
     fn stock_is_inert() {
         let p = Policy { mode: Mode::Base, frame_gen: true };

@@ -17,6 +17,13 @@ record Report(int Samples,double Median,double? AtBudget,int Hitches,int Pipelin
     internal int? EditHitches {get;init;}
     internal double? WorstEditMs {get;init;}
     internal string? GuestFault {get;init;}
+    internal string? CostliestPass {get;init;}
+    internal double? DeviceBusy {get;init;}
+    internal double? PacingWaitMs {get;init;}
+    internal string? PacingDetail => DeviceBusy==null && PacingWaitMs==null?null:string.Join("   /   ", new[]{
+        DeviceBusy is double usage?$"Device-wide GPU busy {usage:0.0}%":null,
+        PacingWaitMs is double delay?$"Frame-event wait {delay:0.00} ms":null,
+    }.Where(x=>x!=null))+" (heavy intervals)";
     internal double? HeavyFps {get;init;}
     internal double? HeavySlow {get;init;}
     internal int HeavyWindows {get;init;}
@@ -62,10 +69,22 @@ record Report(int Samples,double Median,double? AtBudget,int Hitches,int Pipelin
     internal int? TranslationHitches {get;init;}
     internal int? PeakMiB {get;init;}
     internal double? PrepMs {get;init;}
+    internal bool BudgetWarning {get;init;}
+    internal int MaxPressure {get;init;}
+    internal int? Filtered {get;init;}
+    internal int? Secondary {get;init;}
+    internal string? RenderDetail => BudgetWarning || MaxPressure>0 || Filtered.HasValue ?
+        string.Join("   /   ",new[]{
+            BudgetWarning?"Streamline over budget":null,
+            MaxPressure>0?$"Peak texture pressure {MaxPressure}/4":null,
+            Filtered is int af?$"16× samplers changed {af}":null,
+            Secondary is int b?$"Secondary bias applied {b}":null
+        }.Where(x=>x!=null)):null;
     internal string Counters => string.Join("   /   ",new[]{
+        DeviceBusy is double gpu?$"GPU {gpu:0}%":null,
         PrepMs is double prep?$"Prep {prep:0.0} ms":null,
         TranslationHitches is int t?$"List stalls {t}":null,
-        PeakMiB is int peak?$"VRAM {peak:N0} MiB ({(HasWindowPeaks?"frame peak":"periodic")})":null
+        BudgetWarning?"VRAM budget exceeded":PeakMiB is int peak?$"VRAM {peak:N0} MiB ({(HasWindowPeaks?"frame peak":"periodic")})":null
     }.Where(x=>x!=null));
     static readonly Regex Timing = new(@"(\d+(?:\.\d+)?) fps, [\d.]+ ms/frame .*?(\d+) draws/frame",RegexOptions.CultureInvariant);
     static readonly Regex Memory = new(@"budget_samples=(\d+) .*?at_budget_samples=(\d+)",RegexOptions.CultureInvariant);
@@ -76,7 +95,9 @@ record Report(int Samples,double Median,double? AtBudget,int Hitches,int Pipelin
         int hitches=0,pipelineHitches=0;
         string cache="";
         string? adaptive=null,trial=null;
-        bool changed=false,lost=false;
+        bool changed=false,lost=false,budgetWarning=false;
+        int maxPressure=0;
+        int? filtered=null,secondary=null;
         int? copyPeak=null,gap=null,minRoom=null,worker=null,inline=null;
         bool windows=false;
         int? editPeak=null,excess=null,editHitches=null;
@@ -93,6 +114,10 @@ record Report(int Samples,double Median,double? AtBudget,int Hitches,int Pipelin
         long heavyFrames=0,heavyOver=0,exactFrames=0,exactUs=0,exactSlow=0,exactSevere=0,legacyUs=0;
         bool direct=false;
         int exactWindows=0;
+        var topPasses=new Dictionary<string,(double cost,long frames,int count)>();
+        bool traceEligible=false;
+        long gpuSum=0,gpuSamples=0;
+        double eventUs=0,eventFrames=0;
         bool completeTimes=true;
         int nFrames=0,slow=0;
         bool paired=false;
@@ -107,6 +132,35 @@ record Report(int Samples,double Median,double? AtBudget,int Hitches,int Pipelin
         }
         foreach (var line in lines)
         {
+            if(line.Contains("[manageVRAM]") && line.Contains("more than allowed by the VRAM budget"))budgetWarning=true;
+            if(line.Contains("streaming pressure:") && Regex.Match(line,@"\blevel=([0-4])\b") is {Success:true} level)
+                maxPressure=Math.Max(maxPressure,int.Parse(level.Groups[1].Value));
+            if(line.Contains("ultra_samplers=") && Regex.Match(line,@"ultra_samplers=(\d+) secondary_bias_samplers=(\d+)") is {Success:true} filters &&
+                int.TryParse(filters.Groups[1].Value,out int af) && int.TryParse(filters.Groups[2].Value,out int bias))
+            {
+                filtered=Math.Max(filtered??0,af);
+                secondary=Math.Max(secondary??0,bias);
+            }
+            if(line.Contains("time by what ran (LARP_CARD_TIMES)") && traceEligible) {
+                traceEligible=false;
+                // Queue waits can overlap execution. Only rank measured work.
+                var sampleCount=Regex.Match(line,@"per frame over (\d+) frames:");
+                int weight=int.TryParse(sampleCount.Groups[1].Value,out int traceFrames) && traceFrames is >0 and <=100000 ? traceFrames : 1;
+                int marker=line.IndexOf("the longest stretch in ms): ",StringComparison.Ordinal);
+                if(marker>=0) {
+                    var passList=line[(marker+"the longest stretch in ms): ".Length)..];
+                    foreach(var entry in passList.Split("; ",42)) {
+                        if(entry.StartsWith("between lists") || entry.StartsWith("the draws of"))continue;
+                        var passMatch=Regex.Match(entry,@"^(.{1,160}?) ([0-9.]+) \([0-9.]+, [0-9.]+\)$");
+                        if(!passMatch.Success || !double.TryParse(passMatch.Groups[2].Value,CultureInfo.InvariantCulture,out double passMs) ||
+                           !double.IsFinite(passMs) || passMs<0 || passMs>1000)continue;
+                        string name=passMatch.Groups[1].Value;
+                        var old=topPasses.GetValueOrDefault(name);
+                        topPasses[name]=(old.cost+passMs*weight,old.frames+weight,old.count+1);
+                    }
+                }
+            }
+            if(line.Contains("frame preparation:"))traceEligible=false;
             if(line.Contains("heavy_frames=") && line.Contains("frame preparation:")) {
                 direct=true;
                 var m4=Regex.Match(line,@"\bframes=(\d+) .*?\bheavy_frames=(\d+) heavy_us=(\d+) heavy_40=(\d+) heavy_65=(\d+)\b");
@@ -115,6 +169,19 @@ record Report(int Samples,double Median,double? AtBudget,int Hitches,int Pipelin
                    int.TryParse(m4.Groups[4].Value,out int slow4) && int.TryParse(m4.Groups[5].Value,out int severe4) &&
                    n4>0 && n4<=all4 && slow4<=n4 && severe4<=slow4 && us4>=n4 &&
                    us4>=40000L*slow4+25000L*severe4 && us4<=uint.MaxValue*(long)n4) {
+                    // Never attribute loading screens or mostly light intervals to traffic.
+                    if(5L*n4>=4L*all4 && all4>=60) {
+                        traceEligible=true;
+                        if(Regex.Match(line,@"\bdevice_busy_sum=(\d+) device_busy_samples=(\d+)\b") is {Success:true} util &&
+                           int.TryParse(util.Groups[1].Value,out int sum) && int.TryParse(util.Groups[2].Value,out int samples) &&
+                           samples is >=3 and <=8 && sum<=samples*100) {
+                            gpuSum+=sum; gpuSamples+=samples;
+                        }
+                        if(Regex.Match(line,@"\bframe_wait_us=(\d+)\b") is {Success:true} waitTime &&
+                           uint.TryParse(waitTime.Groups[1].Value,out uint waitedUs)) {
+                            eventUs+=waitedUs*(double)all4; eventFrames+=all4;
+                        }
+                    }
                     exactFrames+=n4; exactUs+=us4; exactSlow+=slow4; exactSevere+=severe4; exactWindows++;
                 }
             }
@@ -240,6 +307,11 @@ record Report(int Samples,double Median,double? AtBudget,int Hitches,int Pipelin
         fps.Sort();
         return new Report(fps.Count,(fps[(fps.Count-1)/2]+fps[fps.Count/2])/2,frames>0 ? 100.0*over/frames : null,hitches,pipelineHitches,cache,Middle(nr),guardActive)
         {
+            CostliestPass=topPasses.Where(x=>x.Value.count>=2).OrderByDescending(x=>x.Value.cost)
+                .Select(x=>$"{x.Key}   {x.Value.cost/x.Value.frames:0.00} ms/frame in {x.Value.count} sampled intervals").FirstOrDefault(),
+            DeviceBusy=gpuSamples>=9?(double)gpuSum/gpuSamples:null,
+            PacingWaitMs=eventFrames>0?eventUs/eventFrames/1000:null,
+            BudgetWarning=budgetWarning,MaxPressure=maxPressure,Filtered=filtered,Secondary=secondary,
             GuestFault=fault,ExactFrames=direct?exactFrames:null,SevereFrames=exactSevere,
             HeavyFps=direct?(exactUs>0?1e6*exactFrames/exactUs:null):(completeTimes && legacyUs>0?1e6*heavyFrames/legacyUs:Middle(heavy)),
             HeavyWindows=direct?exactWindows:heavy.Count,
@@ -248,7 +320,7 @@ record Report(int Samples,double Median,double? AtBudget,int Hitches,int Pipelin
             WorkerWaitHitches=worker,InlineHitches=inline,
             EditHitches=editHitches,WorstEditMs=worstEdit,EditPeakMiB=editPeak,EditExcessMiB=excess,
             TrialComparison=trial,SettingsChanged=changed,HitchesPerMinute=elapsedUs>0?busyHitches*60000000d/elapsedUs:null,
-            Adaptive=adaptive,TranslationHitches=translation,PeakMiB=peak,
+            Adaptive=adaptive,TranslationHitches=translation,PeakMiB=budgetWarning && over==0?null:peak,
             PrepMs=Middle(prep),BusyP95=Middle(p95),BusyP99=Middle(p99)
         };
     }
@@ -263,7 +335,7 @@ record Report(int Samples,double Median,double? AtBudget,int Hitches,int Pipelin
             var p=prefs with {Mode=i,RenderFocus=1};
             var header=Engine.Header(p,gpu);
             var reference=p.Schedule==3?Engine.Header(p with {Schedule=0},gpu):header;
-            const string current="0.7.0-rc.5";
+            const string current=Engine.ReleaseVersion;
             string ForVersion(string line,string version)=>line.Replace($"BLACK-TEA {current} |",$"BLACK-TEA {version} |");
             bool adaptive=p.Schedule==3;
             var versions=new Dictionary<string,string>{[header]=adaptive?current+" Adaptive":current};
@@ -283,18 +355,21 @@ record Report(int Samples,double Median,double? AtBudget,int Hitches,int Pipelin
             versions[ForVersion(reference,"0.5.1")]="0.5.1";
             versions[ForVersion(reference,"0.5")]="0.5.0";
             var priorities=new Dictionary<string,string>();
-            foreach(int focus in new[]{0,2}) {
-                var alt=p with {RenderFocus=focus};
+            foreach(int focus in new[]{0,2,3,4}) {
+                var alt=p.Focus(focus);
                 string key=Engine.Header(alt,gpu);
                 versions[key]=current;
                 priorities[key]=alt.FocusName;
             }
-            foreach(string previous in new[]{"0.7.0-rc.4","0.7.0-rc.3"})
-            foreach(int focus in new[]{0,1,2}) {
-                var old=p with {RenderFocus=focus};
+            for(int rc=29;rc>=3;rc--)
+            foreach(int focus in rc>=12 ? new[]{0,1,2,3,4} : rc is 6 or 7 ? new[]{0,1,2,3} : new[]{0,1,2}) {
+                string previous="0.7.0-rc."+rc;
+                bool legacy=focus==3 && rc<12;
+                var old=p.Focus(legacy?2:focus);
                 string key=ForVersion(Engine.Header(old,gpu),previous);
+                if(legacy)key=key.Replace(" | Focus Graphics"," | Focus Ultra");
                 versions[key]=previous;
-                priorities[key]=old.FocusName;
+                priorities[key]=legacy?"Ultra":old.FocusName;
             }
             // Keep the most recent edited or interrupted run separate. It
             // must not hide a matching run with unchanged graphics settings.
@@ -307,6 +382,12 @@ record Report(int Samples,double Median,double? AtBudget,int Hitches,int Pipelin
                 try {
                     using var input=new StreamReader(new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete));
                     key=input.ReadLine()??"";
+                    // Before RC15 Sync meant the no-tearing flag. VSync was
+                    // already part of the launch profile fingerprint.
+                    if(!key.StartsWith($"BLACK-TEA {current} |",StringComparison.Ordinal) &&
+                       key.Contains(" | Sync ") && !key.Contains(" | VSync "))
+                        key=key.Replace(" | Sync False",$" | PreventTearing False | VSync {p.On("vsync")}")
+                               .Replace(" | Sync True",$" | PreventTearing True | VSync {p.On("vsync")}");
                     if(!versions.ContainsKey(key) || shown.Contains(key))continue;
                     static IEnumerable<string> Body(StreamReader reader) {
                         while(reader.ReadLine() is string line)yield return line;
@@ -322,11 +403,13 @@ record Report(int Samples,double Median,double? AtBudget,int Hitches,int Pipelin
                 string version=versions[key];
                 string label=priorities.GetValueOrDefault(key,version.StartsWith(current)?"Balanced":"Legacy");
                 if(exclude)text+=interrupted?"INTERRUPTED   /   Excluded from comparison\n":"MIXED SETTINGS   /   Excluded from comparison\n";
-                string mem=r.AtBudget is double value ? Percent(value) : "unknown";
+                string mem=r.BudgetWarning?"exceeded (Streamline)":r.AtBudget is double value ? Percent(value) : "unknown";
                 text+=$"{version}   /   {label}   •   {Preferences.Modes[i]}{(p.Neural?$" (NR {p.ModelPercent(gpu)}%)":"")}   •   {r.Median:0.0} FPS   •   {r.Samples} intervals\n"+
                     $"Hitches {r.Hitches}   /   with pipeline wait ≥ 8 ms {r.PipelineHitches}   /   at VRAM budget {mem}\n"+
                     (r.HeavyFps is double heavy && r.HeavySlow is double slow?
                         $"5,000+ draws   •   {heavy:0.00} FPS   /   {Percent(slow)} ≥40 ms   /   {(r.ExactFrames is long n?$"{n} frames, {r.SevereFrames} ≥65 ms":$"{r.HeavyWindows} estimated intervals")}\n":"")+
+                    (r.PacingDetail is {} timings?timings+"\n":"")+
+                    (r.RenderDetail is {} detail?detail+"\n":"")+
                     (r.GuestFault is {} fault?fault+"\n":"")+
                     (r.BusyP95 is double tail?$"Frame time   •   p95 {tail:0.0} ms   /   p99 {r.BusyP99:0.0} ms (interval medians)\n":"")+
                     (r.HitchesPerMinute is double rate?$"Busy hitches per minute {rate:0.00}\n":"")+

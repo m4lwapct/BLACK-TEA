@@ -215,9 +215,9 @@ struct Look {
 }
 
 impl Look {
-    /// The settings menu's, at a whole scale.
-    fn menu(scale: u32) -> Look {
-        Look { scale: scale as f32, margin: MARGIN, row: ROW_H, border: true }
+    /// The settings menu's, in quarter steps.
+    fn menu(scale: f32) -> Look {
+        Look { scale, margin: MARGIN, row: ROW_H, border: true }
     }
 
     /// The corner and top banner panels: closer set, with a crisp launcher card border.
@@ -269,19 +269,19 @@ fn parse_hex_rgb(value: &str) -> Option<[u8; 3]> {
 
 impl OverlayPalette {
     const EMBER: Self = Self {
-        bg: [0x0c, 0x0b, 0x0a],
-        bg_elevated: [0x14, 0x12, 0x10],
-        surface: [0x1c, 0x19, 0x17],
-        surface_hover: [0x26, 0x22, 0x1f],
-        border: [0x2a, 0x25, 0x22],
-        border_strong: [0x43, 0x3b, 0x35],
-        fg: [0xf5, 0xf2, 0xee],
-        fg_muted: [0xa8, 0x9f, 0x96],
-        fg_subtle: [0x73, 0x6a, 0x62],
-        accent: [0xf9, 0x73, 0x16],
-        ok: [0x4a, 0xde, 0x80],
-        warn: [0xfb, 0xbf, 0x24],
-        danger: [0xf8, 0x71, 0x71],
+        bg: [0x10, 0x08, 0x0b],
+        bg_elevated: [0x37, 0x0d, 0x16],
+        surface: [0x27, 0x10, 0x15],
+        surface_hover: [0x54, 0x15, 0x21],
+        border: [0x67, 0x18, 0x24],
+        border_strong: [0xc0, 0x22, 0x36],
+        fg: [0xff, 0xf5, 0xf5],
+        fg_muted: [0xe7, 0xc8, 0xcd],
+        fg_subtle: [0xc6, 0x95, 0x9d],
+        accent: [0xff, 0x49, 0x58],
+        ok: [0xff, 0x91, 0x9a],
+        warn: [0xff, 0xb7, 0x9c],
+        danger: [0xff, 0x59, 0x64],
     };
 
     const OBSIDIAN: Self = Self {
@@ -487,15 +487,16 @@ fn size(panel: &Panel, look: &Look) -> (u32, u32) {
     (width, height)
 }
 
-/// The largest whole scale at which the menu's panel fits the output, from
-/// one for each 1080 rows of it; 0 if it does not fit at 1.
-fn scale(panel: &Panel, width: u32, height: u32) -> u32 {
-    let (w, h) = size(panel, &Look::menu(1));
-    let mut s = (height / 1080).max(1);
-    while s > 0 && (w * s > width || h * s > height) {
-        s -= 1;
+/// Keep the menu legible at 1440p and allow small windows to step down.
+fn scale(panel: &Panel, width: u32, height: u32) -> f32 {
+    let (w, h) = size(panel, &Look::menu(1.0));
+    let mut steps = (height / 270).clamp(4, 16);
+    while steps >= 3 {
+        let look = Look::menu(steps as f32 * 0.25);
+        if look.px(w) <= width && look.px(h) <= height { return look.scale; }
+        steps -= 1;
     }
-    s
+    0.0
 }
 
 /// The pointer's fractional column on the settings slider row. During a
@@ -512,12 +513,12 @@ pub fn menu_slider_column(output: (u32, u32), cursor: [f32; 2], dragging: bool) 
 
 fn slider_column(panel: &Panel, (width, height): (u32, u32), [x, y]: [f32; 2], dragging: bool) -> Option<f32> {
     let s = scale(panel, width, height);
-    if s == 0 {
+    if s == 0.0 {
         return None;
     }
     let look = Look::menu(s);
     let (w, h) = size(panel, &look);
-    let local = |v: f32, output, extent| (v * output as f32 - ((output - extent * s) / 2) as f32) / s as f32;
+    let local = |v: f32, output, extent| (v * output as f32 - ((output - look.px(extent)) / 2) as f32) / s;
     let y = local(y, height, h);
     let mut at = top(panel, &look);
     for row in &panel.rows {
@@ -582,7 +583,7 @@ fn raster(panel: &Panel, look: Look) -> Picture {
     // Text, drawn once the bands are down: column, top before scaling, the
     // glyphs' size (1, or 2 for a head row's first span), text, colour.
     let mut texts: Vec<(u32, u32, u32, &str, [u8; 3])> = Vec::new();
-    for row in &panel.rows {
+    for (row_index, row) in panel.rows.iter().enumerate() {
         let rh = row_height(&row.band, &look);
         let (y0, y1) = (px(y), px(y + rh));
         match &row.band {
@@ -643,7 +644,12 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                 fill(one, y0, width - one, y1, p.bg_elevated);
                 fill(one, y0, px(4).max(one), y1, p.accent);
             }
-            Band::Plain | Band::Slider { selected: false, .. } => {}
+            Band::Plain | Band::Slider { selected: false, .. } => {
+                if row_index % 2 == 1 {
+                    let edge = px(look.margin / 2);
+                    fill(edge, y0, width - edge, y1, blend(p.bg, p.surface, 0.65));
+                }
+            }
         }
         if let Band::Slider { start, end, mark, .. } = row.band {
             let edge = |col| px(look.margin + u32::from(col) * CELL_W);
@@ -671,10 +677,10 @@ fn raster(panel: &Panel, look: Look) -> Picture {
     }
     if look.border {
         let stripe = px(2).max(1);
-        let edge = width / 4;
+        let edge = width / 3;
         fill(one, one, edge, one + stripe, p.accent);
         fill(edge + stripe, one, edge + 5 * stripe, one + stripe, p.ok);
-        fill(one, one, one + stripe, height - one, p.accent);
+
     }
     for (column, top, big, text, colour) in texts {
         for (i, c) in text.chars().enumerate() {
@@ -683,6 +689,11 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                 break;
             }
             if c == ' ' {
+                continue;
+            }
+            let cell = px(CELL_W * big);
+            if let Some(mask) = font::ink(c, cell) {
+                mask.paint(&mut pixels, width, px(look.margin + column * CELL_W), px(top), colour);
                 continue;
             }
             let glyph = font::glyph(c);
@@ -892,7 +903,7 @@ mod copy {
     /// window. Keep the original eighths at 100%. Sixteenths give exact
     /// 75% and 125% steps at 96 DPI.
     fn scale_for(dpi: u32, client_height: u32, back_height: u32, percent: u32) -> f32 {
-        const AT_96_DPI: f32 = 0.75;
+        const AT_96_DPI: f32 = 1.0;
         let stretch = if client_height > 0 { back_height as f32 / client_height as f32 } else { 1.0 };
         let asked = percent as f32 / 100.0;
         let steps = if percent == 100 { 8.0 } else { 16.0 };
@@ -919,7 +930,7 @@ mod copy {
     fn fit_corner(panel: &Panel, output: Output, dpi: u32, client_height: u32) -> Option<Look> {
         let Output { width, height, panel_percent, .. } = output;
         let at = |percent| scale_for(dpi, client_height, height, percent);
-        let mut look = Look::corner(at(panel_percent.unwrap_or(100)));
+        let mut look = Look::corner(at(panel_percent.unwrap_or(75)));
         let (w, h) = size(panel, &look);
         let fits = |look: Look| {
             look.px(w + 2 * CORNER_INSET) <= width && look.px(h + 2 * CORNER_INSET) <= height
@@ -928,17 +939,8 @@ mod copy {
             return Some(look);
         }
 
-        // Only F9 can shrink. Try smaller presets first, then take smaller
-        // steps for tall panels on small outputs at high desktop DPI.
-        let requested = panel_percent?;
-        for percent in [150, 125, 100, 75] {
-            if percent < requested {
-                look = Look::corner(at(percent));
-                if fits(look) {
-                    return Some(look);
-                }
-            }
-        }
+        // Try each sixteenth so the first fitting size maximizes legibility.
+        panel_percent?;
         while look.scale > 0.5 {
             look.scale -= 1.0 / 16.0;
             if fits(look) {
@@ -995,8 +997,10 @@ mod copy {
         height: u32,
     ) -> Option<Vec<ID3D12Resource>> {
         let texel = texel(format)?;
+        let menu = SLOTS[Place::Middle as usize].shown.load(std::sync::atomic::Ordering::Acquire);
         let buffers: Vec<ID3D12Resource> = PLACES
             .iter()
+            .filter(|&&place| !(menu && place == Place::Corner))
             .filter(|&&place| SLOTS[place as usize].shown.load(std::sync::atomic::Ordering::Acquire))
             .filter_map(|&place| record_one(host, list, back, format, texel, width, height, place))
             .collect();
@@ -1028,7 +1032,7 @@ mod copy {
         let look_of = |panel: &Panel| match place {
             Place::Middle => {
                 let s = scale(panel, width, height);
-                (s > 0).then(|| Look::menu(s))
+                (s > 0.0).then(|| Look::menu(s))
             }
             Place::Corner | Place::Top => corner_look(panel, output),
         };
@@ -1068,6 +1072,9 @@ mod copy {
             }
             Place::Top => ((width - f.Width) / 2, inset),
         };
+        // All panels use a bounded, format-matched copy, including the FG
+        // path. Never sample a mapped upload with a root SRV on Present.
+        if f.Width == 0 || f.Height == 0 || f.Depth != 1 { return None; }
         let from = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: a borrowed pointer the location never releases.
             pResource: unsafe { std::mem::transmute_copy(buffer) },
@@ -1087,6 +1094,78 @@ mod copy {
         Some(buffer.clone())
     }
 
+    #[test]
+    #[ignore = "requires a D3D12 device"]
+    fn hardware_menu_copy_and_hud_keep_the_frame_border_intact() {
+        use crate::host::transition;
+        use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+        let host = crate::host::host().unwrap();
+        let device = &host.device;
+        let format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        let pic = Picture { width: 1007, height: 577, pixels: vec![[196,12,32]; 1007*577] };
+        let upload = prepare(host, &pic, format, Texel::Rgba8, 16).unwrap();
+        let mut footprint = upload.footprint;
+        footprint.Footprint.Width = 1280;
+        footprint.Footprint.Height = 720;
+        footprint.Footprint.RowPitch = 1280*4;
+        let pitch = footprint.Footprint.RowPitch as usize;
+        assert_eq!(pitch, 5120);
+        let read = host.read_back_buffer(crate::hostmem::Pool::ReadBack, (pitch * 720) as u64).unwrap();
+        let rt = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        let dst = D3D12_RESOURCE_STATE_COPY_DEST;
+        // SAFETY: all resources remain live through the completion fence.
+        unsafe {
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D, Width: 1280, Height: 720,
+                DepthOrArraySize: 1, MipLevels: 1, Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, ..Default::default()
+            };
+            let mut resource: Option<ID3D12Resource> = None;
+            device.CreateCommittedResource(&D3D12_HEAP_PROPERTIES {
+                Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default()
+            }, D3D12_HEAP_FLAG_NONE, &desc, rt, None, &mut resource).unwrap();
+            let back = resource.unwrap();
+            let alloc: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+            let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &alloc, None).unwrap();
+            list.ClearRenderTargetView(host.rtv(0, Some(&back), None), &[1.0;4], None);
+            list.ResourceBarrier(&[transition(&back, rt, dst)]);
+            for _ in 0..16 {
+                for place in [Place::Middle, Place::Corner, Place::Top] {
+                    assert!(record_prepared(&list, &back, 1280, 720, place, &upload).is_some());
+                }
+            }
+            assert!(record_prepared(&list, &back, 900, 600, Place::Middle, &upload).is_none());
+            list.ResourceBarrier(&[transition(&back, dst, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+            let from = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::transmute_copy(&back),
+                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+            };
+            let to = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::transmute_copy(&read),
+                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
+            };
+            list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+            list.Close().unwrap();
+            let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
+            let event = CreateEventW(None, false, false, None).unwrap();
+            host.run_own(&list, &fence, 1).unwrap();
+            fence.SetEventOnCompletion(1, event).unwrap();
+            assert_eq!(WaitForSingleObject(event, 10000).0, 0);
+            windows::Win32::Foundation::CloseHandle(event).unwrap();
+            let mut ptr = std::ptr::null_mut();
+            read.Map(0, None, Some(&mut ptr)).unwrap();
+            let rgba = std::slice::from_raw_parts(ptr.cast::<u8>(), pitch * 720);
+            assert_eq!(rgba[0], 255);
+            let center = 360*pitch + 640*4;
+            assert_eq!(&rgba[center..center+4], &[196,12,32,255]);
+            assert_eq!(&rgba[rgba.len()-4..], &[255;4]);
+            read.Unmap(0, None);
+        }
+    }
+
     #[cfg(test)]
     mod panel_scale_tests {
         use super::super::{Band, Row, Span, Tone, ask_panel_scale, panel_scale};
@@ -1094,14 +1173,14 @@ mod copy {
 
         #[test]
         fn panel_scale_preserves_default_rounding_and_accounts_for_desktop_scale() {
-            for (percent, expected) in [(75, 0.5625), (100, 0.75), (125, 0.9375), (150, 1.125), (200, 1.5)] {
+            for (percent, expected) in [(75, 0.75), (100, 1.0), (125, 1.25), (150, 1.5), (200, 2.0)] {
                 assert_eq!(scale_for(96, 1080, 1080, percent), expected);
             }
-            assert_eq!(scale_for(120, 1080, 1080, 100), 1.0);
-            assert_eq!(scale_for(144, 2160, 2160, 200), 2.25);
-            assert_eq!(scale_for(144, 2160, 1080, 200), 1.125);
+            assert_eq!(scale_for(120, 1080, 1080, 100), 1.25);
+            assert_eq!(scale_for(144, 2160, 2160, 200), 3.0);
+            assert_eq!(scale_for(144, 2160, 1080, 200), 1.5);
             assert_eq!(scale_for(96, 2160, 720, 75), 0.5);
-            assert_eq!(scale_for(96, 0, 720, 100), 0.75);
+            assert_eq!(scale_for(96, 0, 720, 100), 1.0);
         }
 
         #[test]
@@ -1139,7 +1218,7 @@ mod copy {
             for percent in [75, 100, 200] {
                 let look = fit(1280, 720, 192, Some(percent)).unwrap();
                 let picture = raster(&panel, look);
-                assert_eq!(look.scale, 0.75);
+                assert!(look.scale <= 0.75);
                 assert!(picture.width + 2 * look.px(CORNER_INSET) <= 1280);
                 assert!(picture.height + 2 * look.px(CORNER_INSET) <= 720);
             }
@@ -1160,7 +1239,7 @@ mod theme_tests {
         let blank = raster(&panel, look);
         panel.rows[0].spans.push(Span { column: 2, text: "H".into(), tone: Tone::Text });
         let image = raster(&panel, look);
-        let x = look.px(look.margin + 2 * CELL_W + 1) + 5;
+        let x = look.px(look.margin + 2 * CELL_W) + look.px(CELL_W) - 2;
         assert!((0..image.height).any(|y| {
             let i = (y * image.width + x) as usize;
             image.pixels[i] != blank.pixels[i]
@@ -1180,12 +1259,12 @@ mod theme_tests {
                 },
             ],
         };
-        for (width, height) in [(1280, 720), (1920, 1080), (3840, 2160), (3440, 1440)] {
+        for (width, height) in [(800, 600), (1280, 720), (1920, 1080), (3840, 2160), (3440, 1440)] {
             let output = (width, height);
             let s = scale(&panel, width, height);
             let image = raster(&panel, Look::menu(s));
-            let x = (MARGIN + 57 * CELL_W) * s;
-            let y = (1 + TITLE_H + RULE_H + ROW_H / 2) * s;
+            let x = Look::menu(s).px(MARGIN + 57 * CELL_W);
+            let y = Look::menu(s).px(1 + TITLE_H + RULE_H + ROW_H / 2);
             assert_eq!(image.pixels[(y * image.width + x) as usize], palette().fg);
             let u = ((width - image.width) / 2 + x) as f32 / width as f32;
             let v = ((height - image.height) / 2 + y) as f32 / height as f32;
@@ -1194,7 +1273,7 @@ mod theme_tests {
             assert_eq!(slider_column(&panel, output, [u, 0.0], false), None);
             assert_eq!(slider_column(&panel, output, [u, 0.0], true), Some(column));
         }
-        assert_eq!(slider_column(&panel, (800, 600), [0.5; 2], true), None);
+        assert_eq!(slider_column(&panel, (640, 480), [0.5; 2], true), None);
     }
 
     #[test]

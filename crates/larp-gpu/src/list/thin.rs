@@ -59,6 +59,53 @@ use windows::Win32::Graphics::Direct3D12::D3D12_VIEWPORT;
 /// the best of 128, 384, 1024 and 4096 at a heavy spot).
 const CHUNK: usize = 384;
 
+// Batch only while the translator has queued work. Stale samples cannot
+// change publication order or the final flush.
+fn next_batch(backlog: u64) -> usize {
+    match backlog {
+        0 | 1 => CHUNK,
+        2..=4 => CHUNK * 2,
+        _ => CHUNK * 4,
+    }
+}
+
+fn pending_batch(backlog: u64, best: bool) -> usize {
+    if best { next_batch(backlog) } else { next_batch(backlog).min(CHUNK * 2) }
+}
+
+#[test]
+fn backlog_reduces_handoffs_but_preserves_the_tail() {
+    for best in [true, false] {
+        assert_eq!(pending_batch(0, best), CHUNK);
+        assert_eq!(pending_batch(1, best), CHUNK);
+        assert_eq!(pending_batch(2, best), CHUNK * 2);
+        assert_eq!(pending_batch(u64::MAX, best), CHUNK * if best { 4 } else { 2 });
+        let mut original = Vec::new();
+        let mut stream = Vec::new();
+        let mut recovered = Vec::new();
+        for n in 0..2500 {
+            let words = vec![n; n as usize % 19];
+            stream.push(77 | (words.len() as u64) << 16);
+            stream.extend_from_slice(&words);
+            original.push((77, words));
+            if stream.len() >= pending_batch((n / 100) % 8, best) {
+                recovered.extend(commands(&stream).map(|(op, w)| (op, w.to_vec())));
+                stream.clear();
+            }
+        }
+        stream.push(CLOSE);
+        original.push((CLOSE, Vec::new()));
+        recovered.extend(commands(&stream).map(|(op, w)| (op, w.to_vec())));
+        assert_eq!(original, recovered);
+    }
+}
+
+#[test]
+fn batch_contracts_when_workers_catch_up() {
+    assert_eq!([0, 2, 5, u64::MAX, 1].map(next_batch),
+        [CHUNK, CHUNK * 2, CHUNK * 4, CHUNK * 4, CHUNK]);
+}
+
 fn chunk() -> usize {
     CHUNK
 }
@@ -275,7 +322,8 @@ impl Front {
     pub(super) fn begin(&mut self, kind: u32, pipeline: This) {
         let previous = self.recording.as_ref().filter(|_| self.submitted)
             .map_or(0, |r| r.handed_words.load(Relaxed));
-        self.handoff_at = kickoff(previous, deferring() && largest_first(), crate::focus::current());
+        self.handoff_at = initial_handoff(previous, deferring() && largest_first(), crate::focus::current(),
+            larp_shader::emit::host_is_amd());
         self.leave();
         if self.words.capacity() == 0 {
             self.words = take_word_buf();
@@ -334,7 +382,15 @@ impl Front {
         if self.handoff_at < CHUNK && words.len() < CHUNK && !self.closed {
             EARLY_CHUNKS.fetch_add(1, Relaxed);
         }
-        self.handoff_at = CHUNK;
+        // A translator already two complete chunks behind has enough work
+        // to hide a longer producer interval. Limit other profiles to one
+        // additional chunk. A required recording never defers its tail.
+        self.handoff_at = if self.closed || recording.required.load(Relaxed) {
+            CHUNK
+        } else {
+            let backlog = recording.handed.load(Relaxed).saturating_sub(recording.translated.load(Relaxed));
+            pending_batch(backlog, crate::focus::current() == crate::focus::Focus::Best)
+        };
         let word_count = words.len() as u64;
         let schedule = {
             let mut inner = held(&recording.inner);
@@ -398,7 +454,11 @@ impl Front {
         if self.closed {
             return;
         }
-        self.put(CLOSE, &[]);
+        // Publish the final command once, including at the batch boundary.
+        // put() would allocate another buffer and publish an open handoff.
+        if self.recording.is_some() {
+            self.words.push(CLOSE);
+        }
         self.closed = true;
         self.hand_over();
     }
@@ -556,10 +616,35 @@ fn first_chunk(previous: u64, enabled: bool) -> usize {
 // FPS gives workers a head start on medium lists too. Later chunks keep
 // their tested size, and a short list still needs only one handoff.
 fn kickoff(previous: u64, enabled: bool, focus: crate::focus::Focus) -> usize {
-    if enabled && focus == crate::focus::Focus::Fps && previous >= (2 * CHUNK) as u64 {
+    if enabled && matches!(focus, crate::focus::Focus::Fps | crate::focus::Focus::Best) && previous >= (2 * CHUNK) as u64 {
         CHUNK / 4
     } else {
         first_chunk(previous, enabled)
+    }
+}
+
+// Give the workers a head start on Radeon for reused medium lists in
+// Balanced. Only change the first boundary, never the recorded order.
+fn initial_handoff(previous: u64, enabled: bool, focus: crate::focus::Focus, amd: bool) -> usize {
+    if enabled && amd && focus == crate::focus::Focus::Balanced
+        && previous >= (2 * CHUNK) as u64 && previous < (4 * CHUNK) as u64 {
+        CHUNK / 2
+    } else {
+        kickoff(previous, enabled, focus)
+    }
+}
+
+#[test]
+fn radeon_handoff_preserves_other_profiles_and_boundaries() {
+    use crate::focus::Focus::*;
+    for n in [0, 767, 768, 1535, 1536, 2048] {
+        assert_eq!(initial_handoff(n, true, Balanced, false), kickoff(n, true, Balanced));
+        assert_eq!(initial_handoff(n, true, Graphics, true), kickoff(n, true, Graphics));
+        assert_eq!(initial_handoff(n, true, Fps, true), kickoff(n, true, Fps));
+        assert_eq!(initial_handoff(n, false, Balanced, true), CHUNK);
+        assert_eq!(initial_handoff(n, true, Balanced, true), if (768..1536).contains(&n) {
+            CHUNK/2
+        } else { kickoff(n, true, Balanced) });
     }
 }
 

@@ -173,3 +173,88 @@ pub(crate) fn glyph(c: char) -> [[bool; 2 * WIDTH]; 2 * HEIGHT] {
     }
     out
 }
+
+// The system font stays on the user's machine. Keep only the coverage masks,
+// never a GDI handle, and fall back to the built-in font on minimal systems.
+pub(super) struct Ink {
+    x: i32,
+    y: i32,
+    width: usize,
+    pitch: usize,
+    data: Vec<u8>,
+}
+
+impl Ink {
+    pub(super) fn paint(&self, pixels: &mut [[u8; 3]], stride: u32, x: u32, y: u32, colour: [u8; 3]) {
+        let left = x as i32 + self.x;
+        let top = y as i32 + self.y;
+        for (dy, row) in self.data.chunks_exact(self.pitch).enumerate() {
+            let at = top + dy as i32;
+            if at < 0 { continue; }
+            let Some(dest) = pixels.get_mut(at as usize * stride as usize..(at as usize + 1) * stride as usize) else { break };
+            for (dx, &a) in row[..self.width].iter().enumerate() {
+                if a == 0 { continue; }
+                if let Some(pixel) = dest.get_mut((left + dx as i32) as usize) {
+                    let k = a.min(64) as u16;
+                    for c in 0..3 {
+                        pixel[c] = ((u16::from(colour[c])*k + u16::from(pixel[c])*(64-k) + 32) >> 6) as u8;
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn ink(c: char, cell: u32) -> Option<&'static Ink> {
+    use std::sync::OnceLock;
+    type Atlas = Vec<Option<Ink>>;
+    static FONTS: [OnceLock<Atlas>; 97] = [const { OnceLock::new() }; 97];
+    if !c.is_ascii_graphic() { return None; }
+    FONTS.get(cell as usize)?.get_or_init(|| masks(cell as i32)).get(c as usize - 33)?.as_ref()
+}
+
+fn masks(cell: i32) -> Vec<Option<Ink>> {
+    use windows::Win32::Graphics::Gdi::*;
+    // SAFETY: this memory DC belongs to this call. The selected font is
+    // restored before deletion. GDI receives the exact writable slice size.
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        if dc.is_invalid() { return vec![]; }
+        let font = CreateFontW(-(cell*7/4), cell, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET,
+            OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, 0, windows::core::w!("Consolas"));
+        if font.is_invalid() { let _ = DeleteDC(dc); return vec![]; }
+        let old = SelectObject(dc, HGDIOBJ(font.0));
+        let mut matrix = MAT2::default();
+        matrix.eM11.value = 1;
+        matrix.eM22.value = 1;
+        let mut metrics = TEXTMETRICW::default();
+        let ok = !old.is_invalid() && GetTextMetricsW(dc, &mut metrics).as_bool();
+        let baseline = (cell*3/2 - metrics.tmHeight)/2 + metrics.tmAscent;
+        let mut buf = vec![0u8; 256*256];
+        let result = (33..=126).map(|ch| {
+            if !ok { return None; }
+            let mut glyph = GLYPHMETRICS::default();
+            let bytes = GetGlyphOutlineW(dc, ch, GGO_GRAY8_BITMAP, &mut glyph, buf.len() as u32,
+                Some(buf.as_mut_ptr().cast()), &matrix) as usize;
+            if bytes == 0 || bytes > buf.len() { return None; }
+            let width = glyph.gmBlackBoxX as usize;
+            let pitch = (width+3) & !3;
+            if width == 0 || width > cell as usize + 2 || pitch * glyph.gmBlackBoxY as usize != bytes { return None; }
+            Some(Ink { x: glyph.gmptGlyphOrigin.x, y: baseline - glyph.gmptGlyphOrigin.y,
+                width, pitch, data: buf[..bytes].to_vec() })
+        }).collect();
+        let _ = SelectObject(dc, old);
+        let _ = DeleteObject(HGDIOBJ(font.0));
+        let _ = DeleteDC(dc);
+        result
+    }
+}
+
+#[test]
+fn native_masks_are_cached_and_contain_antialiased_edges() {
+    for cell in [9, 12, 15, 24] {
+        let a = ink('A', cell).unwrap();
+        assert!(std::ptr::eq(a, ink('A', cell).unwrap()));
+        assert!(a.data.iter().any(|a| (1..64).contains(a)));
+    }
+}

@@ -19,7 +19,7 @@ class Wizard : Window {
     readonly CheckBox desktop=Option("Create a desktop shortcut",true);
     readonly CheckBox microsoft=Option("",true);
     readonly CheckBox graphics=Option("",true);
-    readonly Button main=Button("Install",true),cancel=Button("Cancel",false);
+    readonly Button browse=Button("Browse...",false),main=Button("Install",true),cancel=Button("Cancel",false);
     readonly StackPanel options=new StackPanel();
     readonly Border fill=new Border{Background=Red,HorizontalAlignment=HorizontalAlignment.Left,Width=0,CornerRadius=new CornerRadius(3)};
     string[] missing=new string[0];
@@ -65,8 +65,31 @@ class Wizard : Window {
         var body=new StackPanel{Margin=new Thickness(30,22,30,22)};page.Children.Add(body);
         var title=Label(Install.Existing?"Update or repair BLACK-TEA":"Install BLACK-TEA",24,Brushes.White);
         title.FontWeight=FontWeights.SemiBold;body.Children.Add(title);
-        var location=Label(@"%LOCALAPPDATA%\Programs\BLACK-TEA",13,Soft);
-        location.ToolTip=Product.Root;location.Margin=new Thickness(0,4,0,17);body.Children.Add(location);
+        var destination=new DockPanel{Margin=new Thickness(0,5,0,13)};
+        var location=Label(Product.Root,13,Soft);
+        location.ToolTip=Product.Root;
+        browse.Height=32;
+        browse.IsEnabled=false;
+        if(Install.Existing) {
+            browse.Visibility=Visibility.Collapsed;
+            location.Text+="  (uninstall first to move)";
+        }
+        DockPanel.SetDock(browse,Dock.Right);
+        destination.Children.Add(browse);destination.Children.Add(location);body.Children.Add(destination);
+        browse.Click+=async delegate {
+            if(busy||done)return;
+            using(var picker=new System.Windows.Forms.FolderBrowserDialog()){
+                picker.Description="Choose a destination. Setup creates a BLACK-TEA folder inside it.";
+                picker.SelectedPath=Path.GetDirectoryName(Product.Root);
+                if(picker.ShowDialog()!=System.Windows.Forms.DialogResult.OK)return;
+                try {
+                    Product.ChooseRoot(picker.SelectedPath);
+                    location.Text=Product.Root;location.ToolTip=Product.Root;
+                    title.Text=Install.Existing?"Update or repair BLACK-TEA":"Install BLACK-TEA";
+                    await Probe();
+                }catch(Exception e){status.Text=e.Message;}
+            }
+        };
         var info=new StackPanel{Margin=new Thickness(15,11,15,11)};info.Children.Add(gpu);
         line.Margin=new Thickness(0,4,0,0);info.Children.Add(line);
         body.Children.Add(new Border{Child=info,Background=Paint("#201A1E"),CornerRadius=new CornerRadius(8)});
@@ -87,6 +110,8 @@ class Wizard : Window {
         Loaded+=async delegate{await Probe();};
     }
     internal async Task Probe() {
+        browse.IsEnabled=main.IsEnabled=false;
+        graphics.Visibility=Visibility.Visible;
         try {
             string adapter=await Task.Run(()=>Install.Gpu());
             gpu.Text=adapter;
@@ -108,6 +133,7 @@ class Wizard : Window {
             caption.Text="READY";status.Text="For this Windows account only.";
             main.Content=Install.Existing?"Update / repair":"Install";main.IsEnabled=true;
         }catch(Exception e){caption.Text="CHECK FAILED";status.Text=e.Message;}
+        finally {browse.IsEnabled=true;}
     }
     internal void Update(int pct,string text) {
         fill.Width=664*Math.Min(100,pct)/100.0;
@@ -123,7 +149,7 @@ class Wizard : Window {
         try {
             bool desk=desktop.IsChecked==true,ms=microsoft.IsChecked==true;
             var packages=graphics.IsChecked==true?missing:new string[0];
-            busy=true;main.IsEnabled=cancel.IsEnabled=options.IsEnabled=false;
+            busy=true;browse.IsEnabled=main.IsEnabled=cancel.IsEnabled=options.IsEnabled=false;
             var progress=new Progress<Tuple<int,string>>(p=>Update(p.Item1,p.Item2));
             IProgress<Tuple<int,string>> reporter=progress;
             string note=await Task.Run(()=>Install.Deploy(desk,ms,packages,(n,s)=>reporter.Report(Tuple.Create(n,s))));
@@ -134,7 +160,7 @@ class Wizard : Window {
                 packages.Length!=missing.Length?"Choose Runtime folder in the launcher before playing.":"Your launcher is ready.");
             main.IsEnabled=ready;
         }catch(Exception e){caption.Text="SETUP PAUSED";status.Text=e.Message;main.Content="Retry";main.IsEnabled=options.IsEnabled=true;}
-        finally {busy=false;cancel.IsEnabled=true;}
+        finally {busy=false;browse.IsEnabled=!done;cancel.IsEnabled=true;}
     }
     [STAThread] static int Main(string[] args) {
         try {

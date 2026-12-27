@@ -125,7 +125,8 @@ pub fn comparison() -> Option<String> {
         .unwrap()
         .0;
     Some(format!(
-        "#define SHARPEN_HDR 1\n#define SHARPEN_CAS 0\n#define SHARPEN_RCAS_TILE 0\n{body}"
+        "#define SHARPEN_HDR 1\n#define SHARPEN_CAS 0\n#define SHARPEN_RCAS_TILE {}\n{body}",
+        u32::from(std::env::var_os("TEA_REFERENCE_TILED").is_some())
     ))
 }
 
@@ -366,7 +367,7 @@ pub fn verify_hits(out: &[u8], pitch: usize, baseline: Option<&[u8]>) {
     assert!(after < 1e-5 && after < before);
 }
 
-pub fn verify_detail(out: &[u8], old: &[u8], pitch: usize, comparing: bool) {
+pub fn verify_detail(out: &[u8], old: &[u8], pitch: usize, comparing: bool, native_reference: bool) {
     for (band, period) in [4, 5, 6, 8, 10, 12].into_iter().enumerate() {
         let mut min_gain = f64::INFINITY;
         let mut max_gain = 0.0f64;
@@ -393,7 +394,11 @@ pub fn verify_detail(out: &[u8], old: &[u8], pitch: usize, comparing: bool) {
             );
             assert!((avg - mean).abs() < 0.00075);
             assert!(vout > vin);
-            if comparing {
+            if native_reference {
+                // Both kernels already reconstruct these frequencies. Limit
+                // contrast drift while retaining the phase and mean checks.
+                assert!((0.99..=1.01).contains(&gain));
+            } else if comparing {
                 if period <= 6 {
                     assert!(vout > vref);
                 } else {
@@ -437,4 +442,86 @@ pub fn verify_detail(out: &[u8], old: &[u8], pitch: usize, comparing: bool) {
             );
         }
     }
+}
+
+// A quarter-pixel phase sweep of narrow fence shadows, including diagonal
+// lines. Compare detail added to local extrema, without a display transfer.
+pub fn fence_data(src: &mut [u8], pitch: usize) {
+    for y in 0..CHART.1 as usize {
+        for x in 0..CHART.0 as usize {
+            let v = 0.125 + 0.042 * ((x as f32 + 0.25 * (y / 16 % 4) as f32
+                + (y % 16) as f32 * 0.14) * std::f32::consts::TAU / 3.5).sin();
+            let at = y*pitch + 16*x;
+            for (i,c) in [v,v,v,0.5].into_iter().enumerate() {
+                src[at+4*i..at+4*i+4].copy_from_slice(&c.to_le_bytes());
+            }
+        }
+    }
+}
+
+pub fn verify_fence(new: &[u8], old: &[u8], src: &[u8], pitch: usize) {
+    let mut previous = 0.0f64;
+    let mut current = 0.0f64;
+    let mut tested = 0;
+    for y in 0..CHART.1 as usize {
+        for x in 1..CHART.0 as usize-1 {
+            let at = y*pitch + 16*x;
+            let center = read(src,at);
+            let d1 = read(src,at-16)-center;
+            let d2 = read(src,at+16)-center;
+            assert_eq!(read(new,at+12),0.5);
+            assert!(read(new,at).is_finite());
+            if d1*d2 > 0.0 && d1.abs().min(d2.abs()) > 0.1*center {
+                tested += 1;
+                previous += f64::from((read(old,at)-center).abs());
+                current += f64::from((read(new,at)-center).abs());
+            }
+        }
+    }
+    println!("Fence extrema {tested}, added luminance {previous:.6} -> {current:.6}");
+    assert!(tested>10_000 && previous>0.0 && current<previous*0.85);
+}
+
+// Synthetic subpixel phase shifts across a bundle of softly reconstructed
+// strands. A static spatial check, not a substitute for temporal DLSS replay.
+fn strands(x: f32, y: f32) -> f32 {
+    let band = (y as usize / 50) as f32;
+    let phase = x + 0.105*y + 2.0*(0.035*y).sin() + 0.125*band;
+    0.13 + 0.013*(phase*std::f32::consts::TAU/(3.5+0.36*band)).cos()
+         + 0.004*(0.81*phase).sin()
+}
+
+pub fn strand_data(src: &mut [u8], pitch: usize) {
+    for y in 0..CHART.1 as usize {
+        for x in 0..CHART.0 as usize {
+            let at = y*pitch + 16*x;
+            let v = |offset| strands(x as f32 + offset, y as f32);
+            let z = 0.54*v(0.) + 0.23*(v(-1.) + v(1.));
+            for (i,c) in [z,z,z,0.75].into_iter().enumerate() {
+                src[at+4*i..at+4*i+4].copy_from_slice(&c.to_le_bytes());
+            }
+        }
+    }
+}
+
+pub fn verify_strands(new: &[u8], old: &[u8], src: &[u8], pitch: usize) {
+    let mut err = [0f64;3];
+    let mut bias = 0.0;
+    let mut count = 0.0;
+    for y in 4..CHART.1 as usize-4 {
+        if !(4..46).contains(&(y%50)) { continue }
+        for x in 4..CHART.0 as usize-4 {
+            let at = y*pitch + 16*x;
+            let v = strands(x as f32,y as f32);
+            assert_eq!(read(new,at+12),0.75);
+            for (i,buf) in [src, old, new].iter().enumerate() {
+                err[i] += f64::from(read(buf,at)-v).powi(2);
+            }
+            bias += f64::from(read(new,at)-read(src,at));
+            count += 1.0;
+        }
+    }
+    let [input, prior, current] = err.map(|v| (v/count).sqrt());
+    println!("Strand chart {count}, RMSE input={input:.7} old={prior:.7} current={current:.7} bias={:.7}", bias/count);
+    assert!(current < prior && current < input && (bias/count).abs() < 0.00015);
 }

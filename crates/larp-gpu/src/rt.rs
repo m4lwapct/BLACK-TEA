@@ -200,7 +200,7 @@ unsafe impl Sync for Ready {}
 static READY: OnceLock<Option<Ready>> = OnceLock::new();
 
 /// `LARP_RT=off` keeps the DXR bindings valid with an empty TLAS.
-fn off() -> bool {
+pub(crate) fn off() -> bool {
     static OFF: OnceLock<bool> = OnceLock::new();
     *OFF.get_or_init(|| {
         let value = std::env::var("LARP_RT").unwrap_or_default();

@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Focus {
     Fps,
+    Best,
     Balanced,
     Graphics,
 }
@@ -13,7 +14,8 @@ pub(crate) fn current() -> Focus {
     *FOCUS.get_or_init(|| {
         let focus = match std::env::var("BLACK_TEA_FOCUS").as_deref() {
             Ok("FPS") => Focus::Fps,
-            Ok("Graphics") => Focus::Graphics,
+            Ok("GIVE ME BEST") => Focus::Best,
+            Ok("Graphics" | "ULTRA") => Focus::Graphics,
             _ => Focus::Balanced,
         };
         tracing::info!(?focus, "BLACK-TEA render priority");

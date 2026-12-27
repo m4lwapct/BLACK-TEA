@@ -641,7 +641,10 @@ fn act_on(s: &mut State, act: u32) {
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
         s.menu.page = (page + 1) % PAGE_COUNT;
     } else if act & CONFIRM != 0 {
-        match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
+        match s.opts[o].env.as_ref().map(|_| s.opts[o].def.env.unwrap_or("BLACK_TEA_ULTRA")) {
+            Some("BLACK_TEA_ULTRA") => {
+                s.menu.note = Some("Select a different render mode in BLACK-TEA to edit this option.".into())
+            }
             Some(var) => {
                 s.menu.note = Some(format!(
                     "Fixed by {var} in the environment: not changed here."
@@ -753,12 +756,12 @@ fn when_text(when: When) -> (&'static str, Tone) {
 }
 
 fn title_bar(page: usize) -> Row {
-    let mut title = vec![span(1, "BLACK-TEA   +   LIVE CONTROL", Tone::Heading)];
+    let mut title = vec![span(1, "BLACK-TEA   /   SETTINGS", Tone::Heading)];
     let mut column = 39;
     for (i, name) in ["DISPLAY", "LABS", "INPUT"].iter().enumerate() {
         let tone = if i == page { Tone::Value } else { Tone::Dim };
         let text = if i == page {
-            format!("> {name} <")
+            format!("[ {name} ]")
         } else {
             format!(" {name} ")
         };
@@ -960,7 +963,7 @@ fn show(s: &mut State) {
     let mut rows = Vec::new();
     rows.push(title_bar(page));
     let about_page = match PAGES[page] {
-        Page::Picture => "Enter to edit. Changes save to your local profile.",
+        Page::Picture => "Select an option to edit your local profile.",
         Page::Untested => "Read by the title; their effect on this host is not known.",
     };
     rows.push(row(
@@ -991,7 +994,7 @@ fn show(s: &mut State) {
         match (&opt.env, s.menu.edit.filter(|_| selected)) {
             (Some((text, _)), _) => {
                 spans.push(span(VALUE_AT, text.clone(), Tone::Fixed));
-                spans.push(span(WHEN_AT, "environment", Tone::Fixed));
+                spans.push(span(WHEN_AT, if opt.def.env.is_none() { "ULTRA" } else { "Locked" }, Tone::Fixed));
             }
             (None, Some(e)) => {
                 spans.push(span(
@@ -1026,6 +1029,11 @@ fn show(s: &mut State) {
     }
     let (effect, effect_tone, state_line) = match selected {
         Some(o) => match (&o.env, o.def.env) {
+            (Some((text, _)), None) => (
+                format!("ULTRA uses {text} for this session. Your saved setting stays unchanged."),
+                Tone::Fixed,
+                String::new(),
+            ),
             (Some((text, _)), Some(var)) => (
                 format!("Fixed by {var}={text} in the environment; the file's value is not used."),
                 Tone::Fixed,
@@ -1076,7 +1084,7 @@ fn show(s: &mut State) {
     } else if s.menu.edit.is_some() {
         "Left/Right choose   A/Enter set   B/Esc cancel"
     } else {
-        "Up/Down move   Left/Right page   A/Enter change   B/Esc close   F10 hide"
+        "Up/Down  Move   Left/Right  Tab   Enter/A  Edit   Esc/B  Back   F10  Hide"
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     overlay::show(Panel {

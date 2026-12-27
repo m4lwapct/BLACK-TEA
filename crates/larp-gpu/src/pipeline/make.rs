@@ -2293,6 +2293,7 @@ fn progress() {
                     end_startup();
                     sync_driver_compiler_priority(false);
                     super::blobs::startup_drained();
+                    crate::drivercache::startup_drained();
                     tracing::info!(
                         made,
                         skipped_with_blob = super::blobs::PASSED_OVER.load(Ordering::Relaxed),
@@ -2354,7 +2355,7 @@ fn progress_panel(made: u64, of: u64, pressure: Option<Pressure>) -> crate::over
         let end = (((i + 1) * 65535 / 64) as u16).min(filled);
         if end <= start { break; }
         let color = std::array::from_fn(|c| {
-            (([165, 146, 255][c] * (63 - i) + u32::from(accent[c]) * i) / 63) as u8
+            (([171, 8, 36][c] * (63 - i) + u32::from(accent[c]) * i) / 63) as u8
         });
         parts.push((end - start, color));
     }
@@ -2625,7 +2626,7 @@ impl Queue {
         if commit < floor || ram >= needed {
             return None;
         }
-        // Two 1 s samples on the cache worker plus a short allowance for
+        // Two pressure samples on the cache worker plus an allowance for
         // the first mapped pages. Polling is bounded even on a busy host.
         let end = *self.preload_deadline.get_or_insert_with(|| {
             tracing::info!(physical_mb = ram >> 20, "pipelines: briefly deferring drawn preloads under RAM pressure");

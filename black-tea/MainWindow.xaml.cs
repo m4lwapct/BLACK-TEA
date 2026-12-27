@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
+using System.Windows.Media.Animation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using Microsoft.Win32;
@@ -10,6 +11,26 @@ namespace BlackTea;
 
 public partial class MainWindow : Window
 {
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(IntPtr hwnd,int attribute,ref int value,int size);
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd,ref GlassMargins margins);
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct GlassMargins {public int Left,Right,Top,Bottom;}
+    void EnableGlass()
+    {
+        if(!OperatingSystem.IsWindowsVersionAtLeast(10,0,22621) || SystemParameters.HighContrast)return;
+        var hwnd=new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        int dark=1,acrylic=3;
+        var margins=new GlassMargins{Left=-1,Right=-1,Top=-1,Bottom=-1};
+        DwmSetWindowAttribute(hwnd,20,ref dark,4);
+        if(DwmSetWindowAttribute(hwnd,38,ref acrylic,4)!=0 || DwmExtendFrameIntoClientArea(hwnd,ref margins)!=0)return;
+        if(System.Windows.Interop.HwndSource.FromHwnd(hwnd)?.CompositionTarget is {} target) {
+            target.BackgroundColor=System.Windows.Media.Colors.Transparent;
+            Background=System.Windows.Media.Brushes.Transparent;
+        }
+    }
+
     readonly Gpu gpu;
     readonly string configHome;
     Preferences prefs;
@@ -19,12 +40,37 @@ public partial class MainWindow : Window
     internal MainWindow(Gpu device,Preferences options,string? settingsHome=null)
     {
         InitializeComponent();
+        SourceInitialized+=(_,_)=>EnableGlass();
         MaxHeight=Math.Max(MinHeight,SystemParameters.WorkArea.Height);
         gpu=device;
         configHome=settingsHome??Preferences.Home;
-        prefs=Profile.Sync(options,configHome);
+        prefs=Profile.Sync(options.ForDevice(gpu),configHome).ForDevice(gpu);
+        if(gpu.IsAmd) {
+            NrRow.Visibility=RtxRow.Visibility=Visibility.Collapsed;
+            GeneratorRow.Visibility=RadeonRow.Visibility=Visibility.Visible;
+            Boost.Visibility=Visibility.Collapsed;
+            Boost.IsEnabled=false;
+            package="FSR";
+        }
         machine=Machine.Read(gpu);
         Hardware.Text=machine.Summary;
+        VideoMemory(gpu.MiB,null,false);
+        if(settingsHome==null && (gpu.IsRtx || gpu.IsGtx)){
+            Loaded+=(_,_)=>ObserveMemory();
+            Portrait.IsVisibleChanged+=(_,_)=>ObserveMemory();
+            StateChanged+=(_,_)=>ObserveMemory();
+            Closed+=(_,_)=>StopMemory();
+        }
+        if(settingsHome==null){
+            Loaded+=(_,_)=>InviteOnce(true);
+            Portrait.IsVisibleChanged+=(_,_)=>UpdatePortrait();
+            Activated+=(_,_)=>UpdatePortrait();
+            Deactivated+=(_,_)=>Portrait.AllowMotion(false);
+            StateChanged+=(_,_)=>UpdatePortrait();
+            Closed+=(_,_)=>Portrait.AllowMotion(false);
+        }
+        JoinInvite.MouseEnter+=(_,_)=>Fly(true);
+        JoinInvite.MouseLeave+=(_,_)=>Fly(false);
         Hardware.ToolTip="Run Verify installation in System & logs to check D3D12 support.";
         BuildSettings();
         SyncFeatures();
@@ -32,19 +78,89 @@ public partial class MainWindow : Window
         Closing+=(_,e)=>{if(busy){e.Cancel=true; Status.Text="Stop the game or wait for the operation to finish first.";}};
     }
 
+    CancellationTokenSource? memorySource;
+    bool liveMemory;
+    void StopMemory()
+    {
+        var old=memorySource;
+        memorySource=null;
+        old?.Cancel();
+        old?.Dispose();
+        liveMemory=false;
+    }
+
+    void ObserveMemory()
+    {
+        if(!IsVisible || !IsLoaded || WindowState==WindowState.Minimized || !Portrait.IsVisible){
+            StopMemory();
+            return;
+        }
+        if(memorySource!=null)return;
+        var source=memorySource=new CancellationTokenSource();
+        var token=source.Token;
+        VideoMemory(gpu.MiB,null,false);
+        _=Task.Run(()=>GpuLoad.WatchMemory((total,used)=>{
+            if(token.IsCancellationRequested || Dispatcher.HasShutdownStarted)return;
+            Dispatcher.InvokeAsync(()=>{
+                if(memorySource!=source || token.IsCancellationRequested)return;
+                if(gpu.MiB>0 && Math.Abs(total-gpu.MiB)>Math.Max(512,gpu.MiB/8))return;
+                liveMemory=true;
+                VideoMemory(total,used,false);
+            });
+        },token));
+    }
+
+    internal void VideoMemory(int total,int? used,bool game)
+    {
+        if(total<=0 || used<0) used=null;
+        double fraction=used.HasValue?Math.Clamp((double)used.Value/total,0,1):0;
+        MemoryLabel.Text=total<=0?"VRAM unavailable":used is int current?
+            $"{(game?"Game":"VRAM")}   {current/1024.0:0.0} / {total/1024.0:0.#} GB   ·   {fraction:P0}":
+            $"VRAM   {total/1024.0:0.#} GB installed";
+        MemoryBar.Width=169*fraction;
+        MemoryLabel.ToolTip=used.HasValue?(game?"Game allocation from the last renderer sample":"Total GPU usage across all apps"):"Installed graphics memory";
+        MemoryTrack.Visibility=used.HasValue?Visibility.Visible:Visibility.Hidden;
+        MemoryBar.Background=fraction>=.9?System.Windows.Media.Brushes.Orange:System.Windows.Media.Brushes.Crimson;
+        Portrait.Meter(total,used);
+    }
+
     void BuildSettings()
     {
-        foreach(var panel in new[]{Fixes,NrSizes,Priorities,Sizes,Caps,Details,Sharpness,Schedules})panel.Children.Clear();
-        Choices(Fixes,Preferences.FixNames,prefs.Materials,i=>{
+        foreach(var panel in new Panel[]{Fixes,NrSizes,Priorities,Sizes,Caps,Details,Sharpness,Schedules})panel.Children.Clear();
+        Choices(Fixes,gpu.IsAmd?["Auto","Full"]:Preferences.FixNames,gpu.IsAmd && prefs.Materials==2?0:prefs.Materials,i=>{
             prefs=prefs with {Materials=i};
             Status.Text=i switch {
                 1=>"Full can rebuild many shaders. Use this only if Targeted still flickers.",
                 2=>"Material fix disabled for comparison.",
+                _ when gpu.IsAmd=>"Radeon shader defaults restored.",
                 _=>"Targeted NVIDIA fixes apply with or without DLSS 5."
             };
         });
-        Choices(NrSizes,Preferences.NrNames,prefs.Overrides.ContainsKey("neural_rendering_scale")?-1:prefs.NrScale,i=>prefs=prefs.Reset("neural_rendering_scale") with {NrScale=i});
-        Choices(Priorities,Preferences.FocusNames,prefs.RenderFocus,i=>prefs=prefs with {RenderFocus=i});
+        if(gpu.IsAmd) {
+            Fixes.ToolTip="Auto uses the Radeon shader path. Full disables binding promotion.";
+        }
+        // Preserve the saved scale identifiers while ordering the UI by size.
+        int[] scaleOrder=[0,4,1,2,3];
+        Choices(NrSizes,scaleOrder.Select(i=>Preferences.NrNames[i]).ToArray(),
+            prefs.Overrides.ContainsKey("neural_rendering_scale")?-1:Array.IndexOf(scaleOrder,prefs.NrScale),
+            i=>prefs=prefs.Reset("neural_rendering_scale") with {NrScale=scaleOrder[i]});
+        Choices(Priorities,Preferences.FocusNames,prefs.FocusIndex,i=>prefs=prefs.Focus(i));
+        if(gpu.IsAmd)
+        {
+            RadeonChoices.Children.Clear();
+            RadeonGenerator.Children.Clear();
+            Choices(RadeonGenerator,["FSR","XeSS"],prefs.Generator=="xess"?1:0,i=>{
+                prefs=Profile.WithValue(prefs,"frame_generator",i==0?"fsr":"xess").ForDevice(gpu);
+                SyncFeatures();
+            });
+            string[] methods=["off","fsr","xess"];
+            Choices(RadeonChoices,["TAAU","FSR","XeSS"],Array.IndexOf(methods,prefs.ActualUpscaler),i=>{
+                prefs=Profile.WithValue(prefs,"upscaler",methods[i]);
+
+                SyncFeatures();
+                if(i==1 && !Engine.FsrReady(prefs.Runtime))Status.Text="Install FSR in System & logs or select TAAU.";
+            });
+        }
         Choices(Sizes,["1080p","1440p","2160p"],prefs.Pick("output")==""?prefs.Size:-1,i=>prefs=prefs.SetOption("output","") with {Size=i});
         Choices(Caps,Preferences.Caps,prefs.Overrides.ContainsKey("frame_rate")?-1:prefs.Cap,i=>prefs=prefs.Reset("frame_rate") with {Cap=i});
         Choices(Details,Preferences.Details,prefs.Detail,i=>prefs=prefs.Reset("texture_detail") with {Detail=i});
@@ -52,11 +168,41 @@ public partial class MainWindow : Window
         Choices(Schedules,["Standard","Recovery"],prefs.Schedule==2?1:0,i=>prefs=prefs with {Schedule=i==1?2:0});
     }
 
+    bool syncingQuick;
+    void SyncQuickOptions()
+    {
+        if(gpu.IsAmd)return;
+        syncingQuick=true;
+        try {
+            OutputLabel.Visibility=GenerationLabel.Visibility=Visibility.Collapsed;
+            QuickScaling.Visibility=QuickGeneration.Visibility=Visibility.Visible;
+            QuickScaling.ItemsSource??=new[]{"DLSS SR","FSR SR","XeSS SR","Game TAAU","Auto"};
+            QuickGeneration.ItemsSource??=new[]{"DLSS FG","FSR FG","XeSS FG","Auto FG"};
+            QuickScaling.SelectedIndex=prefs.ActualUpscaler switch {"dlss"=>0,"fsr"=>1,"xess"=>2,"off"=>3,_=>4};
+            QuickGeneration.SelectedIndex=prefs.Generator switch {"dlss"=>0,"fsr"=>1,"xess"=>2,_=>3};
+            QuickScaling.ToolTip="Upscaler / "+prefs.UpscaleLabel+". Choose quality in Upscaling. Output resolution is independent.";
+            QuickGeneration.ToolTip="Frame generator. Use XeSS FG with DLSS, FSR or XeSS upscaling. Restart to change the generator.";
+        } finally {syncingQuick=false;}
+    }
+
+    void QuickOption_Changed(object sender,SelectionChangedEventArgs e)
+    {
+        if(syncingQuick || sender is not ComboBox box || box.SelectedIndex<0)return;
+        Guard(()=>{
+            bool scaling=box==QuickScaling;
+            string[] values=scaling?["dlss","fsr","xess","off","default"]:["dlss","fsr","xess","default"];
+            var p=Profile.WithValue(prefs,scaling?"upscaler":"frame_generator",values[box.SelectedIndex]);
+            Set(p);
+        });
+    }
+
     void SyncFeatures()
     {
+        if(gpu.IsAmd)prefs=prefs.ForDevice(gpu);
+        SyncQuickOptions();
         bool Feature(CheckBox box,bool selected,string file)
         {
-            bool exists=!gpu.IsGtx && Engine.Installed(prefs.Runtime,file);
+            bool exists=!gpu.IsAmd && !gpu.IsGtx && Engine.Installed(prefs.Runtime,file);
             box.IsEnabled=exists || selected;
             box.IsChecked=selected;
             ToolTipService.SetShowOnDisabled(box,true);
@@ -67,19 +213,28 @@ public partial class MainWindow : Window
         Dred.IsChecked=prefs.Dred;
         Sync.IsChecked=prefs.NoTearing;
         bool nr=Feature(Neural,prefs.Neural,Engine.NrFile);
-        bool rr=Feature(Ray,prefs.Ray,Engine.RrFile);
-        bool mfg=Feature(Mfg,prefs.Mfg,Engine.MfgFile);
+        bool rr=Feature(Ray,prefs.UseRayReconstruction,Engine.RrFile);
+        if(prefs.ReducedRt)Ray.IsEnabled=false;
+        Ray.ToolTip=prefs.ReducedRt?"Select Hardware in World & effects and restart to enable Ray Reconstruction.":"Use the DLSS ray denoiser for reflections and shadows.";
+        bool mfg=gpu.IsRtx && Engine.MfgCandidates(prefs).Any(File.Exists);
+        Mfg.IsChecked=prefs.UnlockerSelected && gpu.IsRtx;
+        Mfg.IsEnabled=mfg || Mfg.IsChecked==true;
+        ToolTipService.SetShowOnDisabled(Mfg,true);
+        Mfg.ToolTip=mfg?"Experimental 3x / 4x on RTX 40. Selects DLSS FG and disables INT8. Use Follow game in the plug-in. Check Diagnostics for actual output.":"Select the supported MFG DLL in Files & mods or install MFG in System & logs.";
         var found=new List<string>();
         if(nr)found.Add("DLSS 5");
         if(rr)found.Add("RR");
         if(mfg)found.Add("MFG");
-        FilesInfo.Text=gpu.IsGtx?"GTX experimental   /   Game TAAU or FSR   /   Verify device in Diagnostics":found.Count>0 ? "Runtime files found   /   "+string.Join("   ·   ",found) :
+        FilesInfo.Text=gpu.IsAmd?"Radeon preview   /   DXR 1.1   /   Optional FSR in System & logs":gpu.IsGtx?"GTX experimental   /   Game TAAU or FSR   /   Verify device in Diagnostics":found.Count>0 ? "Runtime files found   /   "+string.Join("   ·   ",found) :
             "Choose a runtime folder to enable optional graphics features.";
         RuntimePath.ToolTip=FilesInfo.ToolTip=string.IsNullOrEmpty(prefs.Runtime)?Engine.Bin:prefs.Runtime;
         Frames.Children.Clear();
         int max=prefs.MaxFG(gpu);
         prefs=prefs with {FG=Math.Clamp(prefs.FG,1,max)};
-        Choices(Frames,new[]{"Off","2×","3×","4×"}.Take(max).ToArray(),prefs.FG-1,i=>prefs=prefs with {FG=i+1});
+        bool xe=gpu.IsAmd && prefs.Generator=="xess";
+        Frames.ToolTip=xe?"Requested maximum. Current XeSS on Radeon supports 2x. Diagnostics reports actual output.":null;
+        string[] labels=xe?["Off","2×","≤3×","≤4×"]:["Off","2×","3×","4×"];
+        Choices(Frames,labels.Take(max).ToArray(),prefs.FG-1,i=>prefs=prefs.Reset("frame_generation") with {FG=i+1});
         Reuse.IsEnabled=Preferences.IsCache(prefs.Cache);
         Reuse.IsChecked=prefs.Shared!=null;
         FullPrep.IsChecked=prefs.FullPrep;
@@ -89,19 +244,78 @@ public partial class MainWindow : Window
             "Read-only source   /   "+(Directory.GetParent(prefs.Cache)?.Name ?? "Shared cache");
     }
 
-    void Features_Click(object sender,RoutedEventArgs e)=>Guard(()=>Set((sender==Boost?prefs.Reset("reflex"):sender==FullPrep?prefs.SetOption("prepareMode",""):prefs) with {
+    internal const string ChannelUrl="https://t.me/blacktea_vi";
+    bool invited;
+    internal bool InvitationVisible=>InviteShade.Visibility==Visibility.Visible;
+    void UpdatePortrait()=>Portrait.AllowMotion(IsLoaded && IsActive && WindowState!=WindowState.Minimized &&
+        Portrait.IsVisible && !busy && !InvitationVisible);
+
+    internal void InviteOnce(bool animate)
+    {
+        if(invited)return;
+        invited=true;
+        Workspace.IsEnabled=false;
+        InviteShade.Visibility=Visibility.Visible;
+        UpdatePortrait();
+        LaterInvite.Focus();
+        if(animate && SystemParameters.ClientAreaAnimation) {
+            var duration=TimeSpan.FromMilliseconds(250);
+            var ease=new CubicEase{EasingMode=EasingMode.EaseOut};
+            InviteSlide.BeginAnimation(System.Windows.Media.TranslateTransform.YProperty,
+                new DoubleAnimation(16,0,duration){EasingFunction=ease,FillBehavior=FillBehavior.Stop});
+            InviteCard.BeginAnimation(OpacityProperty,
+                new DoubleAnimation(.25,1,duration){EasingFunction=ease,FillBehavior=FillBehavior.Stop});
+        }
+    }
+    void Fly(bool over)
+    {
+        if(!SystemParameters.ClientAreaAnimation || !InvitationVisible)return;
+        void Move(DependencyProperty property,double end) =>
+            Flight.BeginAnimation(property,new DoubleAnimation(end,TimeSpan.FromMilliseconds(260)){
+                EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut}});
+        Move(System.Windows.Media.TranslateTransform.XProperty,over?9:0);
+        Move(System.Windows.Media.TranslateTransform.YProperty,over?-6:0);
+    }
+    void DismissInvite()
+    {
+        InviteShade.Visibility=Visibility.Collapsed;
+        Workspace.IsEnabled=true;
+        Portrait.Focus();
+        UpdatePortrait();
+    }
+    void DismissInvite_Click(object sender,RoutedEventArgs e)=>DismissInvite();
+    void CopyInvite_Click(object sender,RoutedEventArgs e)
+    {
+        try { Clipboard.SetText(ChannelUrl);CopyHint.Text="Link copied"; }
+        catch(System.Runtime.InteropServices.COMException){CopyHint.Text="Try again";}
+    }
+    static void OpenChannel()=>Process.Start(new ProcessStartInfo(ChannelUrl){UseShellExecute=true});
+    void JoinInvite_Click(object sender,RoutedEventArgs e)
+    {
+        try { OpenChannel(); DismissInvite(); }
+        catch(Exception ex) when(ex is System.ComponentModel.Win32Exception or InvalidOperationException) {
+            CopyHint.Text="Copy link instead";
+        }
+    }
+    void Telegram_Click(object sender,RoutedEventArgs e)=>Guard(OpenChannel);
+    void Features_Click(object sender,RoutedEventArgs e)=>Guard(()=>Set((sender==Mfg?prefs.ToggleMfg(Mfg.IsChecked==true,gpu):sender==Boost?prefs.Reset("reflex"):sender==FullPrep?prefs.SetOption("prepareMode",""):prefs) with {
         Boost=Boost.IsChecked==true,Overlay=Overlay.IsChecked==true,Dred=Dred.IsChecked==true,NoTearing=Sync.IsChecked==true,
-        Neural=Neural.IsChecked==true, Ray=Ray.IsChecked==true, Mfg=Mfg.IsChecked==true,
+        Neural=Neural.IsChecked==true, Ray=prefs.ReducedRt?prefs.Ray:Ray.IsChecked==true, Mfg=Mfg.IsChecked==true,
         FullPrep=FullPrep.IsChecked==true, Share=Reuse.IsChecked==true || !Reuse.IsEnabled
     }));
 
-    void Choices(UniformGrid panel,string[] labels,int selected,Action<int> change)
+    void Choices(Panel panel,string[] labels,int selected,Action<int> change)
     {
-        panel.Columns=labels.Length;
+        if(panel is UniformGrid group)group.Columns=labels.Length;
         for(int i=0;i<labels.Length;i++)
         {
             int index=i;
             var button=new RadioButton {Content=labels[i],IsChecked=selected==i};
+            if(panel==Priorities) {
+                Grid.SetColumn(button,index);
+                button.FontSize=13;
+                if(index==4)button.ToolTip="Adapt command batches to current demand and keep more texture memory available. Your FPS cap stays in effect.";
+            }
             button.Checked+=(_,_)=>Guard(()=>{change(index); Describe(); prefs.Store(configHome);});
             panel.Children.Add(button);
         }
@@ -114,23 +328,41 @@ public partial class MainWindow : Window
             prefs.On("ultimateEdition")?"U L T I M A T E    E D I T I O N":"B L A C K - T E A";
 
         PolicyLabel.Text=(prefs.Overrides.ContainsKey("frame_rate")?"AUTO CAP":Preferences.Caps[prefs.Cap]+" FPS CAP");
-        RenderSummary.Text=$"{prefs.Resolution}   /   {prefs.UpscaleLabel}   /   "+(prefs.FG>1?$"{prefs.FG}× FG":"FG off");
+        RenderSummary.Text=$"{prefs.Resolution}   /   {prefs.UpscaleLabel}   /   "+(prefs.FG>1?$"{(gpu.IsAmd && prefs.Generator=="xess"?"Up to ":"")}{prefs.FG}× FG":"FG off");
+        PlayLabel.FontSize=prefs.Best?14:16;
         PlayLabel.Text="Play • "+prefs.FocusName;
         StudioPlay.Content=PlayLabel.Text;
         ScheduleHint.Text=prefs.Schedule==2
             ?"Use a single graphics queue and validate indirect dispatches. Select Standard to restore overlap."
             :"Overlap graphics and compute where supported. Recovery is available if you experience GPU hangs.";
-        QueueSummary.Text=prefs.Schedule==2?"Single queue    /    Serial submission":(prefs.Pick("asyncCompute")=="Off"?"Async off    /    ":"Async compute    /    ")+"Render splits off";
+        QueueSummary.Text=prefs.Schedule==2?"Single queue    /    Serial submission":(prefs.Pick("asyncCompute")=="Off" || (gpu.IsAmd && prefs.Pick("asyncCompute")!="On" && !RadeonScheduling.Auto.Value)?"Async off    /    ":"Async compute    /    ")+"Render splits off";
         NrSizes.IsEnabled=prefs.Neural;
         NrSizes.Opacity=prefs.Neural ? 1 : 0.43;
         if(prefs.Neural) FilesInfo.Text=$"DLSS 5 model   /   {prefs.ModelSize(gpu)}     •     Output   /   {prefs.Resolution.Replace("x"," × ")}";
-        string model=prefs.Model(gpu)=="series-s"?"Series S":"Series X";
-        ModeHint.Text=prefs.RenderFocus switch {
-            0=>"Start translating busy command lists earlier.",
-            2=>"Prepare texture uploads earlier while keeping your detail level.",
-            _=>"Share CPU time between draw commands and texture streaming."
+        if(prefs.UnlockerSelected && prefs.FG==1)FilesInfo.Text="MFG inactive   /   Choose 2× or higher under Frame generation.";
+        else if(prefs.UnlockerSelected && gpu.MaxGeneration<prefs.FG)FilesInfo.Text="Experimental MFG   /   Follow game   /   Check Diagnostics after play.";
+        else if(gpu.MaxGeneration==2 && !prefs.Mfg && prefs.Generator=="dlss")
+            FilesInfo.Text=Mfg.IsEnabled?"3x and 4x require the experimental MFG Unlocker.":"Native 2x   /   Get optional MFG from System & logs for 3x or 4x.";
+        if(gpu.IsAmd) {
+            FilesInfo.Text=prefs.Generator=="xess"
+                ?"XeSS requests a maximum. Current Radeon limit is 2×."
+                :"FSR generation supports 2×. Select an FG engine independently.";
+        }
+        if(prefs.Generator=="xess" && prefs.FG>1)
+            FilesInfo.Text="XeSS FG   /   Current AMD and NVIDIA runtime limit is 2x.";
+        if((prefs.Generator=="xess" && prefs.FG>1 || prefs.ActualUpscaler=="xess") &&
+            !Engine.Installed(prefs.Runtime,@"xess\libxess_fg.dll"))
+            FilesInfo.Text="Install the XeSS package from System & logs.";
+        if(prefs.FG>1 && prefs.ActualUpscaler=="off")
+            FilesInfo.Text="Frame generation requires an upscaler. Select FSR or XeSS.";
+        ModeHint.Text=prefs.FocusIndex switch {
+            3=>gpu.IsAmd?"Ultra detail with high Radeon GI.":"Ultra detail with 8-sample reflections.",
+            4=>prefs.Schedule==2?"Recovery limits performance tuning.":"Preplanned shader bindings and more room for textures.",
+            0=>prefs.Schedule==2?"Recovery uses standard shader bindings.":"Preplanned shader bindings at the selected render scale.",
+            2=>"Original effects with earlier texture uploads.",
+            _=>"Standard draw scheduling and texture streaming."
         };
-        Subline.Text=$"{model}    /    {prefs.Resolution.Replace("x"," × ")}    /    {prefs.UpscaleLabel}";
+        Subline.Text=$"{prefs.Resolution.Replace("x"," × ")}    /    {prefs.UpscaleLabel}";
     }
     record SaveStatus(Snapshot? Source,Snapshot? Target,bool Valid,bool Backup,string? Error);
     static SaveStatus ReadSaves(Preferences prefs)
@@ -206,7 +438,7 @@ public partial class MainWindow : Window
         if(!File.Exists(Path.Combine(folder,"D3D12","D3D12Core.dll")) && !File.Exists(Path.Combine(folder,"dlss","nvngx_dlss.dll"))) throw new IOException("Choose the folder containing D3D12 or DLSS.");
         Set(prefs with { Runtime=folder, Source=Saves.Locate(folder)??prefs.Source,
             Cache=Preferences.IsCache(prefs.Cache)?prefs.Cache:Preferences.FindCache(folder,""),
-            Mfg=prefs.Mfg && Engine.Installed(folder,Engine.MfgFile), Neural=prefs.Neural && Engine.Installed(folder,Engine.NrFile),
+            Mfg=prefs.Mfg && Engine.MfgCandidates(prefs with {Runtime=folder}).Any(File.Exists), Neural=prefs.Neural && Engine.Installed(folder,Engine.NrFile),
             Ray=prefs.Ray && Engine.Installed(folder,Engine.RrFile) });
         Status.Text=prefs.ActualUpscaler=="off" && PcPresets.Dlss(prefs,gpu) ? "DLSS is available. Reapply a PC preset or select DLSS in Upscaling." : "Runtime folder saved.";
     });
@@ -251,7 +483,8 @@ public partial class MainWindow : Window
     void Block(bool state)
     {
         busy=state;
-        HudLink.IsEnabled=Studio.IsEnabled=PresetPanel.IsEnabled=Quick.IsEnabled=StudioPlay.IsEnabled=!state;
+        UpdatePortrait();
+        TransferSettings.IsEnabled=HudLink.IsEnabled=Studio.IsEnabled=PresetPanel.IsEnabled=Quick.IsEnabled=StudioPlay.IsEnabled=!state;
         for(int i=4;i<Navigation.Children.Count;i++)Navigation.Children[i].IsEnabled=!state;
         Paths.IsEnabled=Controls.IsEnabled=Play.IsEnabled=Warm.IsEnabled=!state;
         DisplayView.IsEnabled=StabilityView.IsEnabled=Verify.IsEnabled=!state;
@@ -317,23 +550,38 @@ public partial class MainWindow : Window
             prefs.Store(configHome);
             Status.Text="Verifying graphics files…";
             var files=await Task.Run(()=>Engine.Prepare(prefs,gpu,shaders));
-            if(gpu.IsGtx)
+            if(gpu.IsGtx || gpu.IsAmd)
             {
                 var checkedGpu=await Task.Run(()=>Gpu.Probe(true));
                 if(checkedGpu.Id!=gpu.Id)throw new IOException("Windows selected a different graphics device. Check the high-performance adapter before launching.");
-                if(checkedGpu.DeviceState!="dxr11" && !Confirm("Experimental GTX mode. DXR 1.1 is unavailable. Some lighting and reflection passes may be missing, and gameplay may fail. Continue?"))return;
+                if(checkedGpu.DeviceState!="dxr11" && !Confirm(gpu.Family+" preview. DXR 1.1 is unavailable. Some lighting and reflection passes may be missing, and gameplay may fail. Continue?"))return;
             }
             CheckIdle();
             prefs=Profile.Write(prefs,gpu,Preferences.Home);
             prefs.Store(configHome);
             string file=Path.Combine(Preferences.Home,"logs",$"{DateTime.Now:yyyyMMdd-HHmmss-fff}-{(shaders?"shaders":"play")}-{prefs.Mode}.log");
-            using var run=new GameSession(Engine.StartInfo(prefs,gpu,shaders,Preferences.Home,files),shaders,file,Engine.Header(prefs,gpu));
+            bool trace=!shaders && TraceNext.IsChecked==true;
+            var launch=Engine.StartInfo(prefs,gpu,shaders,Preferences.Home,files);
+            if(trace) {
+                launch.Environment["LARP_CARD_TIMES"]="1";
+                // Correlate long CPU-side list stalls with GPU gaps in this run only.
+                launch.Environment.TryAdd("LARP_THIN_TRACE_MS","16");
+                TraceNext.IsChecked=false;
+            }
+            string header=Engine.Header(prefs,gpu);
+            if(trace)header=header.Replace(" | Profile "," | GPU Trace | Profile ");
+            using var run=new GameSession(launch,shaders,file,header+Engine.MfgReport(files),gpu.IsRtx || gpu.IsGtx);
             session=run;
             SetActivity(shaders);
             var timer=new System.Windows.Threading.DispatcherTimer {Interval=TimeSpan.FromMilliseconds(500)};
+            int lastAllocation=-1;
             timer.Tick+=(_,_)=>{
                 run.UiTick();
                 if(WindowState==WindowState.Minimized)return;
+                if(!liveMemory && run.AllocationMiB>=0 && run.AllocationMiB!=lastAllocation) {
+                    lastAllocation=run.AllocationMiB;
+                    VideoMemory(gpu.MiB,lastAllocation,true);
+                }
                 Elapsed.Text=run.Elapsed;
                 if(shaders)Meter(run.Batch,run.Elapsed);
                 if(!run.StopRequested) Status.Text=run.Status;
@@ -353,7 +601,7 @@ public partial class MainWindow : Window
                 if(minimize && WindowState==WindowState.Minimized)WindowState=WindowState.Normal;
                 var current=prefs;
                 prefs=await Task.Run(()=>{
-                    var updated=Profile.Sync(current,Preferences.Home);
+                    var updated=Profile.Sync(current,Preferences.Home).ForDevice(gpu);
                     updated.Store(configHome);
                     return updated;
                 });
@@ -379,6 +627,7 @@ public partial class MainWindow : Window
             Stop.Visibility=Elapsed.Visibility=Visibility.Collapsed;
             Play.Visibility=Warm.Visibility=Visibility.Visible;
             Brew.Visibility=Visibility.Collapsed;
+            if(!liveMemory)VideoMemory(gpu.MiB,null,false);
             Describe();
             Block(false);
         }
@@ -430,6 +679,7 @@ public partial class MainWindow : Window
         bool studio=index>=4;
         PresetPanel.Visibility=presets?Visibility.Visible:Visibility.Collapsed;
         Quick.Content=presets?"Back to Play":"PC presets";
+        TransferSettings.Visibility=studio?Visibility.Collapsed:Visibility.Visible;
         Hero.Visibility=GamePath.Visibility=studio?Visibility.Collapsed:Visibility.Visible;
         Studio.Visibility=StudioPlay.Visibility=studio && !presets?Visibility.Visible:Visibility.Collapsed;
         PageTitle.Text=index==15?"Frame display":index==14?"Transfer settings":presets?"PC presets":((RadioButton)Navigation.Children[index]).Content.ToString();
@@ -479,6 +729,10 @@ public partial class MainWindow : Window
 
     void LauncherKeys(object sender,System.Windows.Input.KeyEventArgs e)
     {
+        if(InvitationVisible){
+            if(e.Key==System.Windows.Input.Key.Escape){DismissInvite();e.Handled=true;}
+            return;
+        }
         if(e.Key!=System.Windows.Input.Key.F9 || busy)return;
         if(!e.IsRepeat)Hud_Click(sender,e);
         e.Handled=true;
@@ -509,12 +763,18 @@ public partial class MainWindow : Window
     internal void RenderReview(SessionReview? review)
     {
         ReviewFile.Text=review==null?"No session selected":review.Name+(review.Policy==null?"":"   /   "+review.Policy);
+        if(review?.Generation is string fg)ReviewFile.Text+="   /   "+fg;
+        ReviewFile.ToolTip=ReviewFile.Text;
         var s=review?.Stats;
         Rate.Text=s==null?"—":$"{s.Median:0.0}";
         Stalls.Text=s==null?"—":s.Hitches.ToString();
-        Budget.Text=s?.AtBudget is double value ? Report.Percent(value):"—";
+        Budget.Text=s?.BudgetWarning==true?"Over":s?.AtBudget is double value ? Report.Percent(value):"—";
         ReviewCounters.Text=s?.Counters??"";
+        ReviewCounters.ToolTip=s?.PacingDetail??s?.RenderDetail??"Shows recorded VRAM and submission costs.";
+        Budget.ToolTip=s?.BudgetWarning==true?"Streamline reported allocations above the VRAM budget. Sampled usage may miss the peak.":null;
         ReviewDetail.Text=review?.Detail()??"Play a session or inspect a local launcher log.";
+        if(s?.CostliestPass is string hotspot && review?.DeviceLost==false)
+            ReviewDetail.Text+="\nGPU trace   /   "+hotspot;
         ReviewDetail.ToolTip=s?.BusyP95 is double p95?$"Frame time (interval medians)   •   p95 {p95:0.0} ms   /   p99 {s.BusyP99:0.0} ms":null;
         ReviewDetail.Foreground=(review?.DeviceLost==true || review?.GuestFault!=null)
             ? System.Windows.Media.Brushes.LightSalmon : System.Windows.Media.Brushes.LightGray;

@@ -880,6 +880,14 @@ pub(crate) fn report() {
     // The draws again by the program of their last stage: one pixel
     // program is in many pipelines, each too light for the forty.
     let mut last_stage: std::collections::HashMap<String, f64> = Default::default();
+    // Whole draws grouped by the final program. Record every matching
+    // pipeline, including those outside the truncated rankings below.
+    let mut material_ms = 0.0;
+    let mut gather_ms = 0.0;
+    let mut vehicle_ms = 0.0;
+    let mut octa_ms = 0.0;
+    let mut deferred_ms = 0.0;
+    let mut draw_ms = 0.0;
     // Per queue, by the waits put on it: how its submissions stood.
     let mut stood: Vec<String> = Vec::new();
     for queue in 0..2 {
@@ -899,9 +907,27 @@ pub(crate) fn report() {
             if matches!(name.as_str(), "aa-A" | "aa-B" | "ab-A" | "ab-B") {
                 tracing::info!(arm = name.as_str(), queue, hz, ticks = s.ticks, samples = s.stretches, "live RCAS dispatch timing");
             }
+            if name.contains("915ed81ea580a276") && !name.starts_with(DRAWS) {
+                gather_ms += ms(s.ticks) / frames;
+            }
             if let Some(programs) = name.strip_prefix(DRAWS) {
                 let last = programs.rsplit(" + ").next().unwrap_or(programs);
-                *last_stage.entry(last.to_owned()).or_default() += ms(s.ticks) / frames;
+                let elapsed = ms(s.ticks) / frames;
+                draw_ms += elapsed;
+                if ["fb93cb23cbe58dc0", "19acd330dacc8f32", "3b8e20bfbc47af72",
+                    "6539386abadf88c7", "d4f7cbbbf181e452", "2af15279e972b948",
+                    "11f05e25425baf60"].iter().any(|id| last.contains(*id))
+                {
+                    material_ms += elapsed;
+                }
+                if last.contains("19acd330dacc8f32") || last.contains("11f05e25425baf60") {
+                    vehicle_ms += elapsed;
+                } else if last.contains("59b1ba494f18c894") || last.contains("b8ca32a6899b87fb") {
+                    octa_ms += elapsed;
+                } else if last.contains("43e24028d4a1faef") {
+                    deferred_ms += elapsed;
+                }
+                *last_stage.entry(last.to_owned()).or_default() += elapsed;
             }
         }
         all.extend(
@@ -968,6 +994,9 @@ pub(crate) fn report() {
         heaviest.join("; "),
         last_stage.len(),
         draws.join("; ")
+    );
+    tracing::info!(
+        "GPU trace draws by final program, ms/frame over {frames:.0} frames: vehicles={vehicle_ms:.4} octa={octa_ms:.4} deferred={deferred_ms:.4} all_draws={draw_ms:.4} materials={material_ms:.4} gather={gather_ms:.4}"
     );
     crate::framewaits::report(frames);
     crate::tablefill::report(frames);

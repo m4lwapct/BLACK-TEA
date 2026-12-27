@@ -133,7 +133,7 @@ enum Verdict {
 fn apply(mut desc: D3D12_SAMPLER_DESC, offset: f32) -> (D3D12_SAMPLER_DESC, Verdict) {
     let filter = desc.Filter.0;
     let reduction = (filter >> 7) & 3;
-    let verdict = if reduction == 1 || desc.ComparisonFunc != D3D12_COMPARISON_FUNC_NEVER {
+    let verdict = if reduction == 1 || !matches!(desc.ComparisonFunc, D3D12_COMPARISON_FUNC_NEVER | D3D12_COMPARISON_FUNC_ALWAYS) {
         Verdict::Comparison
     } else if reduction != 0 {
         Verdict::Reduction
@@ -210,11 +210,60 @@ pub(crate) fn adjust_console(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
     adjust(crate::sampler::console(words))
 }
 
+// Keep high-frequency material detail in a sub-native FSR image without
+// increasing full-screen sharpening. Explicit mip settings always win.
+fn material_offset(d: &D3D12_SAMPLER_DESC, ratio: Option<f32>) -> f32 {
+    if d.AddressU != D3D12_TEXTURE_ADDRESS_MODE_WRAP || d.AddressV != D3D12_TEXTURE_ADDRESS_MODE_WRAP
+        || !matches!(d.Filter, D3D12_FILTER_MIN_MAG_MIP_LINEAR | D3D12_FILTER_ANISOTROPIC)
+        || d.MipLODBias < 0.0
+    {
+        return 0.0;
+    }
+    offset(Mode::AutoSoft, ratio).clamp(-0.5, 0.0)
+}
+
+#[test]
+fn radeon_edges_only_adjust_minified_materials() {
+    let mut d = D3D12_SAMPLER_DESC {
+        AddressU: D3D12_TEXTURE_ADDRESS_MODE_WRAP, AddressV: D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+        Filter: D3D12_FILTER_MIN_MAG_MIP_LINEAR, MaxLOD: 10.0,
+        ComparisonFunc: D3D12_COMPARISON_FUNC_NEVER, ..Default::default()
+    };
+    assert_eq!(material_offset(&d, None), 0.0);
+    assert_eq!(material_offset(&d, Some(1.0)), 0.0);
+    assert_eq!(material_offset(&d, Some(0.5)), -0.5);
+    assert!(material_offset(&d, Some(1472.0/1920.0)) < -0.35);
+    // Console ALWAYS is a plain sampler, as in sampler::Fields::host.
+    d.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+    let (filtered, verdict) = apply(d, material_offset(&d, Some(1472.0 / 1920.0)));
+    assert_eq!(verdict, Verdict::Changed);
+    assert!((filtered.MipLODBias + 0.38333).abs() < 0.001);
+    d.Filter = D3D12_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR;
+    assert_eq!(apply(d, -0.38).1, Verdict::Comparison);
+    d.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    d.MipLODBias = -0.25;
+    assert_eq!(material_offset(&d, Some(0.5)), 0.0);
+    d.MipLODBias = 0.0;
+    d.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    assert_eq!(material_offset(&d, Some(0.5)), 0.0);
+}
+
 /// The sampler the title made, with the switch's offset on its bias. Off (the
 /// default): `desc` as it came, at the cost of one `OnceLock` read.
 pub(crate) fn adjust(desc: D3D12_SAMPLER_DESC) -> D3D12_SAMPLER_DESC {
     let mode = mode();
     if mode == Mode::Off {
+        if crate::fsr::edge_control() && crate::dlss::upscaler() == crate::dlss::FSR {
+            let shift = material_offset(&desc, render_ratio());
+            if shift != 0.0 {
+                let (adjusted, verdict) = apply(desc, shift);
+                if verdict == Verdict::Changed {
+                    static FIRST: std::sync::Once = std::sync::Once::new();
+                    FIRST.call_once(|| tracing::info!(shift, "BLACK-TEA FSR material mip correction"));
+                }
+                return adjusted;
+            }
+        }
         return desc;
     }
     let ratio = render_ratio();

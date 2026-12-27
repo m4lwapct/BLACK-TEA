@@ -8,6 +8,20 @@ use windows_sys::Win32::System::Memory::WIN32_MEMORY_REGION_INFORMATION;
 /// Scheduled looks, independent of uncached pipeline notifications.
 const LOOKS: u32 = 5;
 const PIECE: usize = 64 << 20;
+const PLAY_PIECE: usize = 8 << 20;
+const STARTUP_POLL: Duration = Duration::from_millis(250);
+
+// The reserve is only an early warning. Do not relax the admission floor
+// for cached PSOs or charge a file mapping against the commit budget.
+fn preload_warning(sample: Option<(u64,u64)>, floor: Option<u64>) -> bool {
+    let floor = floor.unwrap_or(2 << 30);
+    matches!(sample, Some((commit, physical))
+        if commit >= floor && physical < floor.saturating_add(512 << 20))
+}
+
+fn chunk_size(remaining: usize, playing: bool) -> usize {
+    remaining.min(if playing { PLAY_PIECE } else { PIECE })
+}
 const PAGE: usize = 4096;
 
 // Advisory only. The pipeline queue always has its own deadline and never
@@ -22,6 +36,61 @@ pub(crate) fn pressure_check_pending() -> bool {
 // startup can leave DXCache unmapped until the first in-world compilation.
 static WORKER: OnceLock<std::thread::Thread> = OnceLock::new();
 static PENDING: AtomicBool = AtomicBool::new(false);
+
+
+// A warm pipeline load can fault previously trimmed driver mappings back
+// into the process before the scene is allocated. Give the idle worker
+// one opportunity to revisit them before the first scene dispatch.
+static STARTUP_SWEEP: AtomicBool = AtomicBool::new(false);
+static SCENE_STARTED: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+pub(crate) fn scene_started() {
+    if !SCENE_STARTED.load(Ordering::Relaxed) {
+        SCENE_STARTED.store(true, Ordering::Release);
+    }
+}
+
+fn revisit_allowed(sample: Option<(u64,u64)>, started: bool) -> bool {
+    const GIB: u64 = 1 << 30;
+    !started && matches!(sample, Some((commit, physical)) if commit >= 4 * GIB && physical < 9 * GIB)
+}
+
+pub(crate) fn startup_drained() {
+    if let Some(worker) = WORKER.get()
+        && !SCENE_STARTED.load(Ordering::Acquire)
+        && revisit_allowed(crate::pipeline::avail_memory_headroom(), false)
+    {
+        STARTUP_SWEEP.store(true, Ordering::Release);
+        PENDING.store(true, Ordering::Relaxed);
+        worker.unpark();
+    }
+}
+
+fn revisit(views: &[CacheView]) {
+    let before = crate::pipeline::avail_memory_headroom();
+    if views.is_empty() || !revisit_allowed(before, SCENE_STARTED.load(Ordering::Acquire)) {
+        return;
+    }
+    let start = Instant::now();
+    let mut skipped = 0;
+    let mut attempted = 0;
+    let mut running = || {
+        !SCENE_STARTED.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(5)
+    };
+    for v in views {
+        if !running() || !revisit_allowed(crate::pipeline::avail_memory_headroom(), false) {
+            break;
+        }
+        attempted += 1;
+        skipped += take_out_while(v, &mut running);
+    }
+    let mib = |x: Option<(u64,u64)>| x.map(|(_,p)| p >> 20);
+    tracing::info!(attempted, skipped, before_mib=?mib(before),
+        after_mib=?mib(crate::pipeline::avail_memory_headroom()),
+        elapsed_ms=start.elapsed().as_millis(), scene=SCENE_STARTED.load(Ordering::Acquire),
+        "BLACK-TEA startup DXCache working set revisit");
+}
 
 fn request_check(pending: &AtomicBool, preloading: bool) -> bool {
     !preloading && !pending.swap(true, Ordering::Relaxed)
@@ -194,20 +263,31 @@ struct CacheView {
 
 fn run(schedule: Schedule, mut adaptive: bool) {
     use windows::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_IDLE,
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_IDLE, THREAD_PRIORITY_BELOW_NORMAL,
     };
-    // SAFETY: sets the priority of this background maintenance worker to IDLE
-    // so VirtualQuery / VirtualUnlock address-space walks never preempt title
-    // or D3D12 threads on 6C/12T CPUs.
-    unsafe {
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
-    }
+    // Give the automatic preload check a chance to meet the queue's 2.5 s
+    // grace period while the bulk compiler is saturating the CPU.
+    let set_priority = |startup: bool| {
+        // SAFETY: only changes this background thread's own priority.
+        unsafe {
+            let priority = if startup { THREAD_PRIORITY_BELOW_NORMAL } else { THREAD_PRIORITY_IDLE };
+            let _ = SetThreadPriority(GetCurrentThread(), priority);
+        }
+    };
     let mut done: Vec<CacheView> = Vec::new();
     let trim = schedule != Schedule::Report;
     let every = schedule.interval();
     let trial = adaptive && schedule == Schedule::Pressure;
-    let step = Duration::from_millis(if trial { 500 } else { 1000 });
+    let automatic = adaptive && schedule == Schedule::Automatic;
+    let step = if automatic { STARTUP_POLL } else { Duration::from_millis(500) };
+    set_priority(automatic);
+    let mut watch_late_mapping = false;
+    let mut earlier_pressure_trim = false;
     let mut inspect = |look: Option<u32>, early: bool| {
+        if STARTUP_SWEEP.swap(false, Ordering::AcqRel) && automatic && earlier_pressure_trim {
+            revisit(&done);
+            earlier_pressure_trim = false;
+        }
         let t0 = Instant::now();
         let views = find();
         done.retain(|view| views.contains(view));
@@ -233,13 +313,14 @@ fn run(schedule: Schedule, mut adaptive: bool) {
         let earlier = done.len();
         if trim {
             for &view in &fresh {
-                let missed = take_out(view);
+                let missed = take_out_paced(view, || true, automatic);
                 skipped += missed;
                 if missed == 0 {
                     done.push(view.clone());
                 }
             }
         }
+        earlier_pressure_trim |= automatic && early && done.len() > earlier;
         if trial && early {
             // Only revisit the same mapping under continued physical pressure.
             // take_out revalidates each piece, including the mapped file name.
@@ -262,7 +343,7 @@ fn run(schedule: Schedule, mut adaptive: bool) {
                 "driver shader cache: startup RAM pressure check finished"
             );
         }
-        if trial && (early || !fresh.is_empty()) {
+        if (trial || automatic) && (early || !fresh.is_empty()) {
             crate::pipeline::resample_drawn_preloads();
         }
         let mb = |b: u64| b >> 20;
@@ -308,8 +389,14 @@ fn run(schedule: Schedule, mut adaptive: bool) {
                 std::thread::sleep(dt);
             }
         };
-        let early = if adaptive {
+        // A second mapping can appear while the first real graphics PSO
+        // is being created, after warmup and before the first scene dispatch.
+        let early = if adaptive || watch_late_mapping {
             wait_for_pressure(every, step, &mut sleep, || {
+                if watch_late_mapping {
+                    return !SCENE_STARTED.load(Ordering::Acquire)
+                        && physical_pressure(crate::pipeline::avail_memory_headroom(), Some(4 << 30));
+                }
                 if !crate::pipeline::recovering_preloads() {
                     return false;
                 }
@@ -319,7 +406,10 @@ fn run(schedule: Schedule, mut adaptive: bool) {
                         crate::pipeline::drawn_preload_floor(),
                     )
                 } else {
-                    crate::pipeline::compile_budget(usize::MAX).1 == Some(crate::pipeline::MemoryLimit::Ram)
+                    preload_warning(
+                        crate::pipeline::avail_memory_headroom(),
+                        crate::pipeline::drawn_preload_floor(),
+                    )
                 }
             })
         } else {
@@ -330,6 +420,8 @@ fn run(schedule: Schedule, mut adaptive: bool) {
             tracing::info!(look, "driver shader cache: advancing check under sustained startup RAM pressure");
         }
         inspect(Some(look), early);
+        if automatic && look == 1 { set_priority(false); }
+        watch_late_mapping = automatic && look == 1 && !SCENE_STARTED.load(Ordering::Acquire);
         adaptive &= schedule.keep_waiting(look, early);
         PRESSURE_CHECK.store(adaptive, Ordering::Relaxed);
     }
@@ -603,14 +695,25 @@ fn resident(base: usize, len: usize) -> u64 {
 /// time with 2 ms between, each piece only while the range is still that
 /// view. Returns the pieces skipped (must be 0).
 fn take_out(view: &CacheView) -> u64 {
+    take_out_while(view, || true)
+}
+
+fn take_out_while(view: &CacheView, running: impl FnMut() -> bool) -> u64 {
+    take_out_paced(view, running, false)
+}
+
+// Limit the longest individual working-set operation once rendering starts.
+// Check at each step, including when scene entry occurs halfway through a view.
+fn take_out_paced(view: &CacheView, mut running: impl FnMut() -> bool, automatic: bool) -> u64 {
     use windows_sys::Win32::System::Memory::VirtualUnlock;
     let mut at = view.base;
     let Some(end) = view.base.checked_add(view.len) else {
         return view.len.div_ceil(PIECE) as u64;
     };
     let mut skipped = 0;
-    while at < end {
-        let n = PIECE.min(end - at);
+    while at < end && running() {
+        let playing = automatic && SCENE_STARTED.load(Ordering::Acquire);
+        let n = chunk_size(end - at, playing);
         if !still_view(view, at, at + n - 1)
             || mapped_path(at).as_deref() != Some(view.path.as_str())
         {
@@ -630,6 +733,45 @@ fn take_out(view: &CacheView) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pressure_is_detected_before_preload_expiry_and_only_with_commit_reserve() {
+        let floor = Some(2 << 30);
+        assert!(!preload_warning(None, floor));
+        assert!(!preload_warning(Some((1 << 30, 1 << 30)), floor));
+        assert!(!preload_warning(Some((8 << 30, 2560 << 20)), floor));
+        let mut elapsed = Duration::ZERO;
+        assert!(wait_for_pressure(Schedule::Automatic.interval(), STARTUP_POLL,
+            |dt| elapsed += dt,
+            || preload_warning(Some((20 << 30, 2144 << 20)), floor)));
+        assert_eq!(elapsed, Duration::from_millis(500));
+    }
+
+    #[test]
+    fn switching_pace_mid_mapping_covers_the_tail_once() {
+        let len = 2 * PIECE + PAGE;
+        let mut done = chunk_size(len, false);
+        assert_eq!(done, PIECE);
+        for _ in 0..8 {
+            let size = chunk_size(len - done, true);
+            assert_eq!(size, PLAY_PIECE);
+            done += size;
+        }
+        assert_eq!(chunk_size(len - done, true), PAGE);
+        assert_eq!(chunk_size(0, true), 0);
+    }
+
+    #[test]
+    fn revisit_only_before_scene_with_commit_headroom() {
+        let low = Some((8 << 30, 2 << 30));
+        assert!(revisit_allowed(low,false));
+        assert!(!revisit_allowed(None,false));
+        assert!(!revisit_allowed(low,true));
+        assert!(!revisit_allowed(Some((2 << 30, 1 << 30)),false));
+        assert!(!revisit_allowed(Some((8 << 30, 9 << 30)),false));
+        let view = CacheView { base: 0, len: PIECE, path: String::new() };
+        assert_eq!(take_out_while(&view, || false), 0);
+    }
 
     #[test]
     fn uncached_completions_wake_once_per_gameplay_burst() {

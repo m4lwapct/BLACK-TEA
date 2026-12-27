@@ -206,16 +206,57 @@ fn parse_scale_env(text: &str, min: f64, max: f64) -> Option<f64> {
     (v.is_finite() && (min..=max).contains(&v)).then_some(v)
 }
 
+// Launch-only overrides resolved against the title catalog.
+fn ultra_choice(s: &Setting, radeon: bool) -> Option<(String, f64)> {
+    let choice = match s.key {
+        "global_illumination_quality" if radeon => "high",
+        "mirror_quality" | "reflection_quality" | "water_quality" | "tree_quality"
+        | "texture_streaming_quality" | "tessellation" | "water_tessellation_quality"
+        | "vehicle_max_texture_quality" | "ped_max_texture_quality" | "ped_prop_max_texture_quality"
+        | "global_illumination_quality" | "weapon_max_texture_quality" => "ultra",
+        "ssro_sample_count" => "8",
+        _ => return None,
+    };
+    s.choices.iter().find(|c| c.text == choice).map(|c| (c.text.to_owned(), c.value))
+}
+
+#[test]
+fn ultra_uses_known_values_only() {
+    for amd in [true, false] {
+        let values: Vec<_> = SETTINGS.iter().filter_map(|s| ultra_choice(s, amd).map(|v| (s.key, v.1))).collect();
+        assert_eq!(values.len(), 13);
+        assert!(values.contains(&("global_illumination_quality", if amd { 2.0 } else { 3.0 })));
+        assert!(values.contains(&("ssro_sample_count", 8.0)));
+        assert!(!values.iter().any(|(k, _)| k.contains("scale")));
+    }
+}
+
 /// The environment's value for `s`, if a variable fixes it.
 fn env(s: &Setting) -> Option<(String, f64)> {
+    if std::env::var("BLACK_TEA_ULTRA").as_deref() == Ok("1")
+        && let Some(v) = ultra_choice(s, std::env::var("BLACK_TEA_RADEON").as_deref() == Ok("1")) {
+        return Some(v);
+    }
     let var = s.env?;
     let text = std::env::var(var).ok()?;
+    parse_env_value(s, var, text)
+}
+
+fn parse_env_value(s: &Setting, var: &str, text: String) -> Option<(String, f64)> {
     let value = match s.target {
         Target::UpscalerScale => text
             .trim()
             .parse::<f64>()
             .ok()
             .filter(|v| (0.33..=1.0).contains(v)),
+        Target::Field { kind: Kind::Bool, .. }
+        | Target::NeuralRendering | Target::RayReconstruction | Target::ScreenEffect(_) | Target::Hdr => {
+            match text.trim().to_ascii_lowercase().as_str() {
+                "0" | "off" | "false" | "no" => Some(0.0),
+                "1" | "on" | "true" | "yes" => Some(1.0),
+                _ => None,
+            }
+        }
         Target::Field { .. } => text
             .trim()
             .parse::<u32>()
@@ -268,13 +309,6 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "2" if s.target == Target::TextureDetail => Some(2.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
-        Target::NeuralRendering | Target::RayReconstruction | Target::ScreenEffect(_) | Target::Hdr => {
-            match text.trim().to_ascii_lowercase().as_str() {
-                "0" | "off" | "false" | "no" => Some(0.0),
-                "1" | "on" | "true" | "yes" => Some(1.0),
-                _ => None,
-            }
-        }
         Target::DisplayMode => match text.trim().to_ascii_lowercase().as_str() {
             "windowed" | "window" | "0" => Some(0.0),
             "borderless" | "borderless-fullscreen" | "borderless_fullscreen" | "fullscreen" | "exclusive" | "1" => {
@@ -527,7 +561,7 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
                     path.display(),
                     e.line,
                     e.key,
-                    o.def.env.unwrap_or_default()
+                    o.def.env.unwrap_or("BLACK_TEA_ULTRA")
                 );
             }
             continue;
@@ -561,7 +595,7 @@ fn install(path: PathBuf, file: file::File, opts: Vec<Opt>) {
         .filter_map(|o| {
             o.env
                 .as_ref()
-                .map(|(t, _)| format!("{}={t} ({})", o.def.key, o.def.env.unwrap_or_default()))
+                .map(|(t, _)| format!("{}={t} ({})", o.def.key, o.def.env.unwrap_or("BLACK_TEA_ULTRA")))
         })
         .collect();
     println!(
@@ -585,7 +619,7 @@ fn install(path: PathBuf, file: file::File, opts: Vec<Opt>) {
     );
     for o in opts.iter().filter(|o| matches!(o.def.target, Target::OutputSize { .. })) {
         let given = match &o.env {
-            Some((_, v)) => format!("{} from {}", o.number(*v), o.def.env.unwrap_or_default()),
+            Some((_, v)) => format!("{} from {}", o.number(*v), o.def.env.unwrap_or("BLACK_TEA_ULTRA")),
             None => "the title's own, its saved setting".to_owned(),
         };
         println!("resolution     the title's output size this run: {given}");
@@ -1264,6 +1298,20 @@ fn thread() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reduced_rt_overrides_only_distant_lights_for_the_session() {
+        let file = file::File::parse("[picture]\nrt_lod_light_shadows = on\nrt_dynamic_shadows = on\n");
+        let mut opts = options(Path::new("settings.ini"), &file);
+        let light = opts.iter_mut().find(|o| o.def.key == "rt_lod_light_shadows").unwrap();
+        let var = light.def.env.unwrap();
+        assert_eq!(var, "BLACK_TEA_RT_DISTANT_LIGHTS");
+        light.env = parse_env_value(light.def, var, "off".into());
+        assert_eq!(light.written(), Some(0.0));
+        light.env = None;
+        assert_eq!(light.written(), Some(1.0));
+        assert_eq!(opts.iter().find(|o| o.def.key == "rt_dynamic_shadows").unwrap().written(), Some(1.0));
+    }
 
     #[test]
     fn frame_rate_uses_the_effective_setting_and_keeps_the_title_default_separate() {

@@ -35,16 +35,17 @@ try {
         finally { $inputStream.Dispose() }
     }
 } finally { $package.Dispose(); $sha.Dispose() }
-$required=@('BLACK-TEA.exe','BLACK-TEA.dll','BLACK-TEA.deps.json','BLACK-TEA.runtimeconfig.json','black-tea-core.exe',
+$required=@('BLACK-TEA-Full-Rate.cmd','BLACK-TEA.exe','BLACK-TEA.dll','BLACK-TEA.deps.json','BLACK-TEA.runtimeconfig.json','black-tea-core.exe',
     'README.fa.md','README.md','RELEASE_NOTES.md','UPSTREAM.md','LICENSE','scripts\get-runtimes.ps1',
     'licenses\D3D12MA-LICENSE.txt','licenses\D3D12MA-NOTICES.txt','licenses\libdeflate-COPYING.txt','licenses\opus-COPYING.txt','licenses\VI-Ultrawide-CREDITS.txt')
 $required+=@('play','game','presets','prepare','frame','transfer')|ForEach-Object {"docs\black-tea\$_.png"}
 $pins=Get-Content "$root\crates\larp-gpu\tests\v072_cache_compat.rs" -Raw
 foreach($m in [regex]::Matches($pins,'(?m)^([a-f0-9]{64})  ((?:nvidia-od/)?[a-f0-9]{16}\.(?:mesh|vertex|pixel|compute)\.(?:dxil|views|interface|cbvs|srvs|tsrvs|tuavs))')) {
     $required+='shader-replace\'+$m.Groups[2].Value.Replace('/','\')
+    $required+='shader-radeon\'+$m.Groups[2].Value.Replace('/','\')
 }
-if($required.Count -ne 204 -or (Compare-Object $required @($files.Keys))) {throw 'Portable contents do not match the release allowlist.'}
-if($files['scripts\get-runtimes.ps1'] -ne 'BA11AD8E0DF025809F53A8430F3A46BA0D16D83BB72892432857B888B22389D2'){throw 'Runtime script mismatch'}
+if($required.Count -ne 387 -or (Compare-Object $required @($files.Keys))) {throw 'Portable contents do not match the release allowlist.'}
+if($files['scripts\get-runtimes.ps1'] -ne '72B85C468DC4A3F493D47729E3F704D41AD5B4A0ABCAD4F61E82AFB0BBA5C3BE'){throw 'Runtime script mismatch'}
 $manifest="$intermediate\manifest.txt"
 $runtime="$intermediate\runtime.txt"
 $files.Keys|Sort-Object|ForEach-Object { $files[$_]+' '+$_ }|Set-Content $manifest -Encoding ascii
@@ -80,6 +81,6 @@ if ($LASTEXITCODE) {throw 'Uninstaller build failed.'}
 $constants='internal const string PackageHash="'+(Get-FileHash $zip).Hash+'", RemoveHash="'+(Get-FileHash $remove).Hash+'";}'
 Set-Content $build ($attrs+$identity+$constants) -Encoding ascii
 $refs=@('WindowsBase','PresentationFramework','PresentationCore')|ForEach-Object {"/r:$net\WPF\$_.dll"}
-& $compiler @common "/out:$out\$binary" @shared @refs /r:System.Xaml.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.dll "/resource:$zip,portable" "/resource:$remove,remove" "/resource:$root\black-tea\RedTea.png,art" "/resource:$icon,icon" "/resource:$remote,downloads" "$PSScriptRoot\Install.cs" "$PSScriptRoot\Wizard.cs" "$PSScriptRoot\Fixture.cs" $build
+& $compiler @common "/out:$out\$binary" @shared @refs /r:System.Windows.Forms.dll /r:System.Xaml.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.dll "/resource:$zip,portable" "/resource:$remove,remove" "/resource:$root\black-tea\RedTea.png,art" "/resource:$icon,icon" "/resource:$remote,downloads" "$PSScriptRoot\Install.cs" "$PSScriptRoot\Wizard.cs" "$PSScriptRoot\Fixture.cs" $build
 if ($LASTEXITCODE) {throw 'Setup build failed.'}
 Write-Output "Built $out\$binary"

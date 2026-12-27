@@ -21,6 +21,8 @@ record CompileBatch(long Done,long Total)
 
 sealed class GameSession : IDisposable
 {
+    readonly GpuLoad? load;
+    internal volatile int AllocationMiB=-1;
     readonly Process process;
     readonly TextWriter log;
     readonly Stopwatch clock=new();
@@ -57,8 +59,9 @@ sealed class GameSession : IDisposable
     public string Status => adaptive ?? progress ?? (Preparing?"Reading shader containers…":"Game running");
     public string Elapsed => clock.Elapsed.ToString(@"hh\:mm\:ss");
 
-    public GameSession(ProcessStartInfo info,bool shaders,string logPath,string header)
+    public GameSession(ProcessStartInfo info,bool shaders,string logPath,string header,bool sampleNvidia=false)
     {
+        if(!shaders && sampleNvidia)load=new GpuLoad();
         Preparing=shaders;
         if(!shaders && info.Environment.ContainsKey("BLACK_TEA_ADAPTIVE"))
             adaptive="Adaptive requested   •   Waiting for the core";
@@ -75,10 +78,13 @@ sealed class GameSession : IDisposable
     void Capture(object sender,DataReceivedEventArgs e)
     {
         if(e.Data is not string line)return;
+        if(line.Contains("card memory summary") && Regex.Match(line,@"\bcard_mb=(\d+)") is {Success:true} memory &&
+            int.TryParse(memory.Groups[1].Value,out int used))AllocationMiB=used;
         bool firstFault=GuestFault==null && (GuestFault=SessionReview.ReadFault(line))!=null;
         if(SessionReview.IsDeviceFailure(line)) DeviceLost=true;
         try
         {
+            if(load!=null && line.Contains("frame preparation: mean us per frame"))line+=load.Drain();
             log.WriteLine(line);
             if(firstFault || line.Contains("draws/frame") || line.Contains("host GPU failure"))log.Flush();
         }
@@ -99,6 +105,7 @@ sealed class GameSession : IDisposable
     public async Task<int> Run()
     {
         process.Start();
+        load?.Start();
         clock.Start();
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
@@ -106,6 +113,7 @@ sealed class GameSession : IDisposable
         using var health=new System.Threading.Timer(CheckUi,null,2000,2000);
         Note("Core started");
         await process.WaitForExitAsync().ConfigureAwait(false);
+        load?.Dispose();
         Note($"Core exited with code {process.ExitCode}");
         // The dashboard may read the final crash lines before Dispose runs.
         try {log.Flush();}
@@ -152,6 +160,7 @@ sealed class GameSession : IDisposable
     }
     public void Dispose()
     {
+        load?.Dispose();
         disposed=true;
         process.Dispose();
         try {log.Dispose();}

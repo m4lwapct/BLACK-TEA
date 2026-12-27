@@ -669,6 +669,7 @@ pub(crate) struct Plan {
     /// The tables whose user-data dword the stage reads or whose entries it
     /// names, by root parameter in order.
     pub(crate) tables: Vec<TablePlan>,
+    pub(crate) program: Option<Box<[crate::bind_plan::Op]>>,
 }
 
 /// One table of a [`Plan`].
@@ -728,6 +729,7 @@ impl Plan {
             .collect();
         slots.sort_unstable();
         slots.dedup();
+        let program = crate::bind_plan::build(&host.user_data, &slots);
         let tables = slots
             .into_iter()
             .map(|slot| {
@@ -785,6 +787,7 @@ impl Plan {
             biased,
             structure_user,
             table_used,
+            program,
             tables,
         }
     }
@@ -893,12 +896,15 @@ impl BindNeeds {
 }
 
 pub(crate) struct HostPipeline {
+    pub(crate) materials: Option<Box<[crate::draw::material::Material]>>,
     pub(crate) bind_needs: BindNeeds,
     pub(crate) bind_trace: Option<Box<BindTrace>>,
     /// A compute pipeline (else graphics).
     pub(crate) compute: bool,
     /// A mesh pipeline (graphics without vertex input).
     pub(crate) mesh: bool,
+    pub(crate) paired: bool,
+    pub(crate) ultra_material: bool,
     pub(crate) pso: ID3D12PipelineState,
     pub(crate) root: ID3D12RootSignature,
     /// Pre-cast `IUnknown` handles so `State::bind` skips COM `QueryInterface` per switch (`larpcity/larp#4234`).
@@ -1683,10 +1689,13 @@ impl HostPipeline {
                 bind_trace: BindTrace::new(name),
                 compute: true,
                 mesh: false,
+                paired: false,
+                ultra_material: false,
                 pso,
                 root,
                 pso_unk,
                 root_unk,
+                materials: crate::draw::material::lower(&bound),
                 bind_needs: BindNeeds::for_stages(&bound),
                 stages: bound,
                 name: format!("{shaders:?}").into(),
@@ -1751,10 +1760,25 @@ impl HostPipeline {
                 bind_trace: BindTrace::new(name),
                 compute: false,
                 mesh: true,
+                ultra_material: bound.get(1).is_some_and(|pixel| pixel.shader.hash == "fb93cb23cbe58dc0"),
+                paired: !quad
+                    && g.samples.Count.max(1) == 1
+                    && g.targets.NumRenderTargets == 6
+                    && !g.blend.AlphaToCoverageEnable.as_bool()
+                    && !g.blend.RenderTarget.iter()
+                        .take(if g.blend.IndependentBlendEnable.as_bool() { g.targets.NumRenderTargets as usize } else { 1 })
+                        .any(|rt| rt.BlendEnable.as_bool() || rt.LogicOpEnable.as_bool())
+                    && bound.get(1).is_some_and(|pixel| {
+                        pixel.shader.stage == "pixel"
+                            && !pixel.translated().stores
+                            && !pixel.translated().replaced
+                            && crate::paired::enabled(&host.device, &pixel.shader.hash)
+                    }),
                 pso,
                 root,
                 pso_unk,
                 root_unk,
+                materials: crate::draw::material::lower(&bound),
                 bind_needs: BindNeeds::for_stages(&bound),
                 stages: bound,
                 name: format!("{shaders:?}").into(),
@@ -1900,10 +1924,13 @@ impl HostPipeline {
             bind_trace: BindTrace::new(blob),
             compute: false,
             mesh: false,
+            paired: false,
+            ultra_material: false,
             pso,
             root,
             pso_unk,
             root_unk,
+            materials: crate::draw::material::lower(&bound),
             bind_needs: BindNeeds::for_stages(&bound),
             stages: bound,
             name: format!("{shaders:?}").into(),

@@ -1380,7 +1380,7 @@ fn texture_threads(logical: usize, setting: Option<&str>) -> usize {
 fn reader_budget(logical: usize, setting: Option<&str>, focus: crate::focus::Focus) -> usize {
     let normal = texture_threads(logical, setting);
     // Keep the same global upload cap and preserve explicit overrides.
-    if setting.is_none() && logical >= 16 && focus == crate::focus::Focus::Graphics {
+    if setting.is_none() && logical >= 16 && matches!(focus, crate::focus::Focus::Graphics | crate::focus::Focus::Best) {
         (normal + 1).min(5)
     } else {
         normal
@@ -1568,7 +1568,7 @@ fn ahead_for(used: Option<u64>, spares: usize, making: bool, focus: crate::focus
         return false;
     }
     // Graphics starts the first spare earlier instead of increasing the cap.
-    let threshold = if focus == crate::focus::Focus::Graphics { ARENA / 8 } else { ARENA / 4 };
+    let threshold = if matches!(focus, crate::focus::Focus::Graphics | crate::focus::Focus::Best) { ARENA / 8 } else { ARENA / 4 };
     used.is_some_and(|used| spares > 0 || used > threshold)
 }
 
