@@ -1,4 +1,4 @@
-//! Pair horizontal samples on five opaque deferred programs in FPS mode.
+//! Pair only five audited opaque deferred programs when requested.
 //! Depth, coverage, output dimensions and all other passes remain full rate.
 use crate::{focus::Focus, host::HostList};
 use std::sync::{
@@ -24,11 +24,15 @@ fn selected(hash: &str, focus: Focus, supported_vendor: bool) -> bool {
 
 pub(crate) fn enabled(device: &ID3D12Device, hash: &str) -> bool {
     static RADEON: OnceLock<bool> = OnceLock::new();
-    let radeon = larp_shader::emit::host_is_amd() && *RADEON.get_or_init(||
-        std::env::var("BLACK_TEA_RADEON_VRS").as_deref() == Ok("1"));
+    let radeon = larp_shader::emit::host_is_amd()
+        && *RADEON.get_or_init(|| std::env::var("BLACK_TEA_RADEON_VRS").as_deref() == Ok("1"));
+    // Manual VRS affects only this list of materials. Never change the
+    // scene focus, the recording schedule, or the upscaler.
+    static MANUAL: OnceLock<bool> = OnceLock::new();
+    let paired = *MANUAL.get_or_init(|| std::env::var("BLACK_TEA_VRS").as_deref() == Ok("1"));
     if !selected(
         hash,
-        crate::focus::current(),
+        if paired { Focus::Fps } else { crate::focus::current() },
         larp_shader::emit::host_nvidia() || radeon,
     ) {
         return false;
@@ -124,8 +128,13 @@ impl Rate {
 
 // A single high-cost opaque program qualifies for the scaled path. Keep
 // rate changes out of temporal history acquisition and the lower presets.
-static STABLE_SR: AtomicU32 = AtomicU32::new(0);
+// One release-store per reconstruction state change, one relaxed load per
+// material. Publish the exact render extent together with the rate decision.
+// Hysteresis is measured in completed upscaler evaluations, never draw calls.
+static MATERIAL_WINDOW: AtomicU64 = AtomicU64::new(0);
 const HISTORY: u32 = 64;
+const NATIVE_HISTORY: u32 = 8;
+const SCALED_BIT: u64 = 1 << 32;
 
 #[inline]
 fn high_input([w, h, x, y]: [u32; 4]) -> bool {
@@ -141,43 +150,66 @@ fn next_history(prior: u32, sizes: [u32; 4], continuous: bool) -> u32 {
     }
 }
 
-pub(crate) fn history(sizes: [u32; 4], continuous: bool) {
-    let n = STABLE_SR.load(Ordering::Relaxed);
-    let next = next_history(n, sizes, continuous);
-    if n != next {
-        STABLE_SR.store(next, Ordering::Relaxed);
+fn next_window(old: u64, sizes: [u32; 4], ok: bool) -> u64 {
+    let [w, h, x, y] = sizes;
+    if !ok || sizes.iter().any(|&v| v == 0 || v > 65535) {
+        return 0;
+    }
+    let scaled = (w, h) != (x, y);
+    let extent = u64::from(w) | (u64::from(h) << 16) | if scaled { SCALED_BIT } else { 0 };
+    let n = if old & ((1 << 33) - 1) == extent {
+        (old >> 33) as u32
+    } else {
+        0
+    };
+    let count = if scaled {
+        next_history(n, sizes, true)
+    } else {
+        (n + 1).min(NATIVE_HISTORY)
+    };
+    if count == 0 {
+        0
+    } else {
+        extent | (u64::from(count) << 33)
     }
 }
 
+pub(crate) fn history(sizes: [u32; 4], continuous: bool) {
+    let old = MATERIAL_WINDOW.load(Ordering::Relaxed);
+    let new = next_window(old, sizes, continuous);
+    if old != new {
+        MATERIAL_WINDOW.store(new, Ordering::Release);
+    }
+}
+
+#[inline]
+fn material_rate(window: u64, vp: &[D3D12_VIEWPORT], primary: bool) -> Option<bool> {
+    let [v] = vp else { return None };
+    let scaled = window & SCALED_BIT != 0;
+    let count = (window >> 33) as u32;
+    if (scaled && (!primary || count < HISTORY)) || (!scaled && count < NATIVE_HISTORY) {
+        return None;
+    }
+    // A mirror, sub-view, atlas or small water buffer needs its own samples.
+    // Fractional viewport jitter is allowed but never a different render size.
+    let (w, h) = ((window & 65535) as f32, ((window >> 16) & 65535) as f32);
+    (v.Width == w && v.Height == h && v.TopLeftX.abs() < 1. && v.TopLeftY.abs() < 1.)
+        .then_some(scaled)
+}
+
+#[cfg(test)]
 #[inline]
 fn allow_scaled(program: bool, sizes: Option<[u32; 4]>, history: u32) -> bool {
     program && history >= HISTORY && sizes.is_some_and(high_input)
 }
 
-// Only a successfully reconstructed FSR frame establishes a known input.
-// Keep unknown paths (including XeSS and title TAA) at full rate on AMD.
-static FSR_VALID: AtomicBool = AtomicBool::new(false);
-
 pub(crate) fn fsr_frame(sizes: [u32; 4], ok: bool, reset: bool) {
     history(sizes, ok && !reset);
-    FSR_VALID.store(ok && !reset, Ordering::Relaxed);
-}
-
-#[inline]
-fn radeon_guard(backend: u32, valid: bool) -> bool {
-    backend != crate::dlss::FSR || !valid
 }
 
 static SCALED: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn scaled() -> u64 {
     SCALED.load(Ordering::Relaxed)
-}
-
-// Use measured extents, not a launch preset. During a resize the old sizes
-// are cleared before the next dispatch. Unknown DLSS sizes stay full rate.
-#[inline]
-fn guard_dlss(dlss: bool, sizes: Option<[u32; 4]>) -> bool {
-    dlss && !matches!(sizes, Some([w,h,x,y]) if w != 0 && h != 0 && w == x && h == y)
 }
 
 #[inline]
@@ -206,22 +238,30 @@ pub(crate) fn finish(list: &HostList) {
 }
 
 #[inline]
-pub(crate) fn draw(list: &HostList, candidate: bool, ultra_material: bool, issue: impl FnOnce()) {
+pub(crate) fn draw(
+    list: &HostList,
+    candidate: bool,
+    ultra_material: bool,
+    viewports: &[D3D12_VIEWPORT],
+    issue: impl FnOnce(),
+) {
     if candidate {
-        let sizes = crate::dlss::dispatch_sizes();
-        let backend = crate::dlss::upscaler();
-        let amd = larp_shader::emit::host_is_amd();
-        let unknown = amd && radeon_guard(backend, FSR_VALID.load(Ordering::Relaxed));
-        let scaled = guard_dlss(amd || backend == crate::dlss::DLSS, sizes);
-        if unknown || (scaled && !allow_scaled(ultra_material, sizes, STABLE_SR.load(Ordering::Relaxed))) {
+        let rate = material_rate(
+            MATERIAL_WINDOW.load(Ordering::Acquire),
+            viewports,
+            ultra_material,
+        );
+        if rate.is_none() {
             static FIRST_GUARD: Once = Once::new();
             FIRST_GUARD.call_once(|| {
-                tracing::info!("BLACK-TEA protecting temporal reconstruction and non-eligible programs")
+                tracing::info!(
+                    "BLACK-TEA full-rate protection for temporal warmup and offscreen views"
+                )
             });
             bump(&list.rate.guarded);
             restore(list);
         } else {
-            if scaled {
+            if rate == Some(true) {
                 static FIRST_SR: Once = Once::new();
                 FIRST_SR.call_once(|| {
                     tracing::info!(
@@ -250,19 +290,57 @@ pub(crate) fn draw(list: &HostList, candidate: bool, ultra_material: bool, issue
 mod tests {
     use super::*;
     #[test]
-    fn radeon_requires_valid_fsr_and_limits_scaled_shading() {
-        use crate::dlss::{OWN, FSR, DLSS, XESS};
-        for backend in [OWN, DLSS, XESS] {
-            assert!(radeon_guard(backend, true));
+    fn viewport_and_history_protect_mirrors_resets_and_low_inputs() {
+        let native = [2560, 1440, 2560, 1440];
+        let vp = D3D12_VIEWPORT {
+            Width: 2560.,
+            Height: 1440.,
+            ..Default::default()
+        };
+        let mut n = 0;
+        for _ in 0..NATIVE_HISTORY {
+            assert!(material_rate(n, &[vp], true).is_none());
+            n = next_window(n, native, true);
         }
-        assert!(radeon_guard(FSR, false));
-        assert!(!radeon_guard(FSR, true));
-        assert!(guard_dlss(true, None));
-        assert!(!guard_dlss(true, Some([2560, 1440, 2560, 1440])));
-        assert!(!allow_scaled(true, Some([1706, 960, 2560, 1440]), HISTORY));
-        assert!(!allow_scaled(false, Some([1920, 1080, 2560, 1440]), HISTORY));
-        assert!(allow_scaled(true, Some([1920, 1080, 2560, 1440]), HISTORY));
+        assert_eq!(material_rate(n, &[vp], false), Some(false));
+        for other in [
+            D3D12_VIEWPORT {
+                Width: 1280.,
+                Height: 720.,
+                ..vp
+            },
+            D3D12_VIEWPORT {
+                TopLeftX: 40.,
+                ..vp
+            },
+            D3D12_VIEWPORT {
+                Height: f32::NAN,
+                ..vp
+            },
+        ] {
+            assert_eq!(material_rate(n, &[other], true), None);
+        }
+        assert!(material_rate(n, &[vp, vp], true).is_none());
+        assert_eq!(next_window(n, native, false), 0);
+        assert_eq!(next_window(n, [0; 4], true), 0);
+        assert_eq!(next_window(n, [1280, 720, 2560, 1440], true), 0);
+        let sr = D3D12_VIEWPORT {
+            Width: 1968.,
+            Height: 1104.,
+            ..vp
+        };
+        for _ in 0..HISTORY {
+            assert!(material_rate(n, &[sr], true).is_none());
+            n = next_window(n, [1968, 1104, 2560, 1440], true);
+        }
+        assert_eq!(material_rate(n, &[sr], true), Some(true));
+        assert_eq!(material_rate(n, &[sr], false), None);
+        assert_eq!(
+            material_rate(next_window(n, native, true), &[vp], true),
+            None
+        );
     }
+
     #[test]
     fn history_must_be_continuous_at_high_input_resolution() {
         let size = [1968, 1104, 2560, 1440];
@@ -284,20 +362,6 @@ mod tests {
             assert_eq!(next_history(n, other, true), 0);
         }
         assert_eq!(next_history(n, size, false), 0);
-    }
-
-    #[test]
-    fn scaled_dlss_and_unknown_sizes_are_protected() {
-        for s in [
-            None,
-            Some([1968, 1104, 2560, 1440]),
-            Some([2560, 1408, 2560, 1440]),
-            Some([0; 4]),
-        ] {
-            assert!(guard_dlss(true, s));
-            assert!(!guard_dlss(false, s));
-        }
-        assert!(!guard_dlss(true, Some([2560, 1440, 2560, 1440])));
     }
 
     #[test]

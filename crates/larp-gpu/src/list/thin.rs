@@ -334,6 +334,7 @@ impl Front {
         self.closed = false;
         self.submitted = false;
         self.retain(pipeline);
+        crate::pipeline::deferred_bind(pipeline);
         self.put(RESET, &[pipeline as u64]);
     }
 
@@ -341,6 +342,11 @@ impl Front {
     fn put(&mut self, op: u64, args: &[u64]) {
         if self.closed || self.recording.is_none() {
             return;
+        }
+        // This is the live, retained stream, before a worker consumes it.
+        // Look up only the typed pipeline command, never encoded blob data.
+        if op == Plain::SET_PIPELINE as u64 {
+            crate::pipeline::deferred_bind(args[0] as This);
         }
         self.words.push(op | (args.len() as u64) << 16);
         self.words.extend_from_slice(args);

@@ -99,6 +99,8 @@ pub(super) struct Write<'a> {
     object: &'a crate::bufobj::Object,
     direct: &'a Direct,
     why: crate::bufobj::Sent,
+    at: u64,
+    len: u64,
     _writing: MutexGuard<'a, ()>,
     epoch: u64,
 }
@@ -106,7 +108,7 @@ pub(super) struct Write<'a> {
 /// Decide under OWNED_SENDS so a cut cannot miss the shared write epoch.
 /// At first use the copy is still private, so its own lock is uncontended.
 /// None leaves the ordinary queued upload responsible for the bytes.
-pub(super) fn begin(shadow: &Arc<Shadow>, why: crate::bufobj::Sent) -> Option<Write<'_>> {
+pub(super) fn begin(shadow: &Arc<Shadow>, why: crate::bufobj::Sent, at: u64, len: u64) -> Option<Write<'_>> {
     let direct = shadow.object_direct.as_deref()?;
     let object = shadow.uploaded.as_deref()?;
     let _sends = OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner());
@@ -114,12 +116,12 @@ pub(super) fn begin(shadow: &Arc<Shadow>, why: crate::bufobj::Sent) -> Option<Wr
     let Some(writing) = direct.reserve(finished, cut, crate::heapfeed::post_cut()) else {
         if matches!(why, crate::bufobj::Sent::Close) {
             COUNTS[2].fetch_add(1, Relaxed);
-            COUNTS[3].fetch_add(shadow.len, Relaxed);
+            COUNTS[3].fetch_add(len, Relaxed);
         }
         return None;
     };
     let epoch = crate::heapfeed::direct_write_enter(1);
-    Some(Write { shadow, object, direct, why, _writing: writing, epoch })
+    Some(Write { shadow, object, direct, why, at, len, _writing: writing, epoch })
 }
 
 impl Write<'_> {
@@ -129,11 +131,16 @@ impl Write<'_> {
         check::written(self.shadow);
         // SAFETY: the copy is mapped whole and held alive by shadow.
         // The per-copy lock excludes any overlapping writes.
-        let into = unsafe { std::slice::from_raw_parts_mut(self.direct.map as *mut u8, self.shadow.len as usize) };
-        super::write_object(self.object, self.why, into);
+        debug_assert!(self.at <= self.shadow.len && self.len <= self.shadow.len - self.at);
+        // SAFETY: the lock window is checked against the whole mapped object.
+        let into = unsafe { std::slice::from_raw_parts_mut(
+            (self.direct.map as *mut u8).add(self.at as usize), self.len as usize) };
+        super::write_object(self.object, self.why, self.at, into);
+        static ACTIVE: std::sync::Once = std::sync::Once::new();
+        ACTIVE.call_once(|| tracing::info!(bytes = self.shadow.len, "BLACK-TEA direct GPU upload active"));
         if matches!(self.why, crate::bufobj::Sent::Close) {
             COUNTS[0].fetch_add(1, Relaxed);
-            COUNTS[1].fetch_add(self.shadow.len, Relaxed);
+            COUNTS[1].fetch_add(self.len, Relaxed);
         }
     }
 }
@@ -226,7 +233,7 @@ pub(crate) fn line(frames: f64) {
     let c: [u64; 4] = std::array::from_fn(|i| COUNTS[i].swap(0, Relaxed));
     let all = c[0] + c[2];
     tracing::info!(
-        "buffer objects written in place at their closes (LARP_OBJECT_DIRECT=1) per frame: {:.1} ({:.2} MB); queued \
+        "buffer objects written in place at their closes (LARP_OBJECT_DIRECT) per frame: {:.1} ({:.2} MB); queued \
          instead, an upload pending or a submission in flight saw it {:.1} ({:.2} MB); {:.1} % in place",
         c[0] as f64 / frames,
         c[1] as f64 / 1e6 / frames,

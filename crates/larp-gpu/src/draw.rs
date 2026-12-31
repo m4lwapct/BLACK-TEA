@@ -7910,7 +7910,7 @@ impl State {
             list.bump_indirect_epoch();
             // SAFETY: an open list with everything set. List7 inherits DispatchMesh.
             let active = paired && crate::paired::eligible(x, self.quad_mask);
-            crate::paired::draw(list, active, ultra_material, || unsafe { list.list7.DispatchMesh(x, 1, 1) });
+            crate::paired::draw(list, active, ultra_material, &self.viewports, || unsafe { list.list7.DispatchMesh(x, 1, 1) });
             #[cfg(feature = "diagnostics")]
             crate::passrec::after(list, recorded);
             #[cfg(feature = "diagnostics")]
@@ -11370,7 +11370,7 @@ impl State {
             self.sent.forget(true, param);
         } else {
             let active = kind == MESH && p.paired && crate::paired::eligible(max, self.quad_mask);
-            crate::paired::draw(list, active, p.ultra_material, || unsafe {
+            crate::paired::draw(list, active, p.ultra_material, &self.viewports, || unsafe {
                 list.list.ExecuteIndirect(
                     signature,
                     max,

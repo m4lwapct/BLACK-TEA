@@ -45,12 +45,17 @@ fn compile_native_hdr() {
     const SOURCE: &str = "src/sharpen/native.hlsl";
     println!("cargo:rerun-if-changed={SOURCE}");
     println!("cargo:rerun-if-env-changed=DXC");
-    for (name, define) in [("native-hdr.dxil", "-DSCALED_SR=0"), ("scaled-hdr.dxil", "-DSCALED_SR=1")] {
+    for (name, define, original) in [
+        ("native-hdr.dxil", "-DSCALED_SR=0", "-DORIGINAL_RC4=0"),
+        ("scaled-hdr.dxil", "-DSCALED_SR=1", "-DORIGINAL_RC4=0"),
+        ("original-native.dxil", "-DSCALED_SR=0", "-DORIGINAL_RC4=1"),
+        ("original-scaled.dxil", "-DSCALED_SR=1", "-DORIGINAL_RC4=1"),
+    ] {
         let file = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(name);
         let compiler = env::var_os("DXC").unwrap_or_else(|| "dxc.exe".into());
         let result = Command::new(compiler)
             .args(["-E", "main", "-T", "cs_6_0", "-O3", "-Qstrip_debug", "-Qstrip_reflect", "-Fo"])
-            .arg(&file).arg(define).arg(SOURCE).status();
+            .arg(&file).arg(define).arg(original).arg(SOURCE).status();
         match result {
             Ok(status) => assert!(status.success(), "native HDR compilation failed"),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && env::var_os("DXC").is_none() => {

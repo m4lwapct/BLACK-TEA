@@ -396,12 +396,35 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
                     }
                     d.sharpen = u8::from(sharpness > 0.0);
                     d.sharpness = sharpness;
+                    let output = host[OUTPUT].expect("required above");
+                    let filtered = if ctx_flags & 1 != 0 && stated[OUTPUT] == ffx::STATE_UNORDERED_ACCESS {
+                        crate::sharpen::fsr_target(output, title.upscale)
+                    } else { None };
+                    if let Some(src) = &filtered {
+                        list.keep(src);
+                        d.resources[OUTPUT] = ffx::resource(src, ffx::STATE_UNORDERED_ACCESS);
+                    }
                     let mut context = runtime.context.lock().unwrap_or_else(|e| e.into_inner());
                     let result = context.record(title.reset != 0, |handle, reset| {
                         d.reset = u8::from(reset);
+                        // title_transition can queue enhanced barriers *after*
+                        // with_state opened this list. The SDK writes directly
+                        // to D3D12 and cannot see our pending transition batch.
+                        list.note_gpu_work();
+                        list.gpu_stage(|| format!("FSR dispatch input={:?} output={:?} reset={reset}", title.render, title.upscale));
                         // SAFETY: the runtime's context, an open host list and live host resources.
                         unsafe { (api.dispatch)(handle, &d.header) }
                     });
+                    drop(context);
+                    if result.0 == ffx::OK && let Some(src) = filtered {
+                        // Both outputs are still UAVs until with_dispatch_resources
+                        // restores the original state. Do not apply RCAS twice.
+                        state.after_foreign(list);
+                        crate::sharpen::record_from(list, state, &src, output.as_raw(), true, 0.0,
+                            crate::sharpen::Mode::Rcas, title.render != title.upscale);
+                        static FIRST: std::sync::Once = std::sync::Once::new();
+                        FIRST.call_once(|| tracing::info!(size = ?title.upscale, "BLACK-TEA FSR HDR noise reduction active"));
+                    }
                     Some(result)
                 } else {
                     runtime.missed();

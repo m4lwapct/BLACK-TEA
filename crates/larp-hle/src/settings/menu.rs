@@ -749,25 +749,16 @@ fn rule() -> Row {
 
 fn when_text(when: When) -> (&'static str, Tone) {
     match when {
-        When::Now => ("now", Tone::Now),
-        When::Reset => ("now, resets", Tone::Now),
-        When::Start(_) => ("next start", Tone::Later),
+        When::Now => ("Live", Tone::Now),
+        When::Reset => ("Apply + reset", Tone::Now),
+        When::Start(_) => ("Next launch", Tone::Later),
     }
 }
 
 fn title_bar(page: usize) -> Row {
-    let mut title = vec![span(1, "BLACK-TEA   /   SETTINGS", Tone::Heading)];
-    let mut column = 39;
-    for (i, name) in ["DISPLAY", "LABS", "INPUT"].iter().enumerate() {
-        let tone = if i == page { Tone::Value } else { Tone::Dim };
-        let text = if i == page {
-            format!("[ {name} ]")
-        } else {
-            format!(" {name} ")
-        };
-        let width = text.len() as u16 + 1;
-        title.push(span(column, text, tone));
-        column += width;
+    let mut title = vec![span(1, "Game settings", Tone::Heading)];
+    for (i, (at, name)) in [(37, "Display"), (50, "Advanced"), (64, "Controls")].into_iter().enumerate() {
+        title.push(span(at, name, if i == page { Tone::Value } else { Tone::Dim }));
     }
     row(Band::Title, title)
 }
@@ -777,31 +768,31 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
         ControlRow::AimSensitivity => (
             "Aim sensitivity",
             format!("{:.4}", mnk::aim_sensitivity()),
-            "now",
+            "Live",
             "1:1 native mouse sensitivity (rad/count). Hotkeys: [ / ] adjust live.",
         ),
         ControlRow::StickSensitivity => (
             "Stick sensitivity",
             format!("{:.3}", mnk::stick_sensitivity()),
-            "now",
+            "Live",
             "Mouse-to-right-stick speed (used on weapon wheel and Alt RightStickMouse).",
         ),
         ControlRow::InvertY => (
             "Invert Y",
             if mnk::invert_y() { "on" } else { "off" }.to_owned(),
-            "now",
+            "Live",
             "Invert vertical 1:1 mouse aiming.",
         ),
         ControlRow::SprintMode => (
             "Sprint mode",
             mnk::sprint_mode().as_str().to_owned(),
-            "now",
+            "Live",
             "Optional Auto-Sprint mode: tap (auto-tap A), holda (hold A), click/hold (LS for Standard FPS).",
         ),
         ControlRow::KeyboardDriving => (
             "Keyboard driving",
             if mnk::keyboard_driving_setting() { "on" } else { "off" }.to_owned(),
-            "now",
+            "Live",
             "W/S gas/brake or throttle, Shift/Ctrl lean or pitch, Space handbrake/boat jump, Q/E yaw, G gear. F5 toggles.",
         ),
         ControlRow::VehicleAutoCenter => (
@@ -812,31 +803,31 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
                 AutoCenterMode::On => "on",
             }
             .to_owned(),
-            if crate::vehicle::auto_center_hook_active() { "now" } else { "next start" },
+            if crate::vehicle::auto_center_hook_active() { "Live" } else { "Next launch" },
             "Vehicle follow camera: auto (1.5s mouse hold), off (never), or on (stock). F8 cycles live.",
         ),
         ControlRow::NativeActions => (
             "Native PC actions",
             if mnk::native_actions_enabled() { "on" } else { "off" }.to_owned(),
-            "now",
+            "Live",
             "Direct PC native controls: wheel weapon switch, H headlights, G quick-throw, X shoulder, Ctrl dive, RMB car aim.",
         ),
         ControlRow::WheelWeaponSwitch => (
             "Wheel weapon switch",
             if mnk::wheel_weapon_switch_enabled() { "on" } else { "off" }.to_owned(),
-            "now",
+            "Live",
             "Scroll wheel cycles weapons on foot and items inside Weapon Wheel (Map zoom and Menus unaffected).",
         ),
         ControlRow::AutoPadLayout => (
             "Automatic controller layout",
             if mnk::auto_pad_layout_enabled() { "on" } else { "off" }.to_owned(),
-            "now",
+            "Live",
             "Adapt on-foot keys to the controller layout. Turn off to send the buttons you mapped.",
         ),
         ControlRow::PromptStyle => (
             "Button prompts",
             mnk::prompt_mode().as_str().to_owned(),
-            "next start",
+            "Next launch",
             "On-screen icon style: auto (PC key caps with bindings.ini), keys, xbox, or playstation.",
         ),
         ControlRow::Bind(i) => {
@@ -846,7 +837,7 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
         ControlRow::ResetDefaults => (
             "Reset controls to defaults",
             "press Enter".to_owned(),
-            "now",
+            "Live",
             "Restore all default Mouse & Keyboard settings and bindings in bindings.ini.",
         ),
     }
@@ -876,7 +867,7 @@ fn show_controls(s: &State) {
         let (label, value, when, _) = control_row_view(item);
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
         let when_tone = match when {
-            "next start" => Tone::Later,
+            "Next launch" => Tone::Later,
             "rebind" => Tone::Dim,
             _ => Tone::Now,
         };
@@ -963,8 +954,8 @@ fn show(s: &mut State) {
     let mut rows = Vec::new();
     rows.push(title_bar(page));
     let about_page = match PAGES[page] {
-        Page::Picture => "Select an option to edit your local profile.",
-        Page::Untested => "Read by the title; their effect on this host is not known.",
+        Page::Picture => "Picture and rendering",
+        Page::Untested => "Experimental settings may have no effect on this system.",
     };
     rows.push(row(
         Band::Plain,
@@ -1466,7 +1457,7 @@ mod tests {
                 }
                 act_on(s, CONFIRM);
                 let opt = &s.opts[rows[row]];
-                assert_eq!(when_text(opt.when(s.live)).0, "next start");
+                assert_eq!(when_text(opt.when(s.live)).0, "Next launch");
                 assert_ne!(opt.wanted, opt.running);
                 assert_eq!(opt.queued, None);
                 assert!(!QUEUED.load(Ordering::Acquire));

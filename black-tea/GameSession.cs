@@ -25,6 +25,8 @@ sealed class GameSession : IDisposable
     internal volatile int AllocationMiB=-1;
     readonly Process process;
     readonly TextWriter log;
+    readonly string sessionPath;
+    public bool GpuReportSaved { get; private set; }
     readonly Stopwatch clock=new();
     public bool Preparing {get;}
     public bool StopRequested {get; private set;}
@@ -62,6 +64,7 @@ sealed class GameSession : IDisposable
     public GameSession(ProcessStartInfo info,bool shaders,string logPath,string header,bool sampleNvidia=false)
     {
         if(!shaders && sampleNvidia)load=new GpuLoad();
+        sessionPath=logPath;
         Preparing=shaders;
         if(!shaders && info.Environment.ContainsKey("BLACK_TEA_ADAPTIVE"))
             adaptive="Adaptive requested   •   Waiting for the core";
@@ -86,7 +89,8 @@ sealed class GameSession : IDisposable
         {
             if(load!=null && line.Contains("frame preparation: mean us per frame"))line+=load.Drain();
             log.WriteLine(line);
-            if(firstFault || line.Contains("draws/frame") || line.Contains("host GPU failure"))log.Flush();
+            if(firstFault || line.Contains("draws/frame") || line.Contains("host GPU failure") ||
+               line.Contains("BLACK-TEA GPU fault") || line.Contains("BLACK-TEA DRED"))log.Flush();
         }
         catch(IOException){LogError=true;}
         catch(ObjectDisposedException) when(disposed){return;}
@@ -118,6 +122,10 @@ sealed class GameSession : IDisposable
         // The dashboard may read the final crash lines before Dispose runs.
         try {log.Flush();}
         catch(IOException){LogError=true;}
+        if(!Preparing && !Forced && (DeviceLost || GpuCrashReport.DeviceExit(process.ExitCode))) {
+            DeviceLost=true;
+            GpuReportSaved=GpuCrashReport.TrySave(sessionPath,process.ExitCode);
+        }
         finished=true;
         clock.Stop();
         return process.ExitCode;

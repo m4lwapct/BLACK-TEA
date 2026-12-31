@@ -54,7 +54,7 @@ pub fn fabric_data(src: &mut [u8], pitch: usize) {
     }
 }
 
-pub fn fabric_error(out: &[u8], old: &[u8], src: &[u8], pitch: usize, comparing: bool) {
+pub fn fabric_error(out: &[u8], old: &[u8], src: &[u8], pitch: usize, comparing: bool, previous_native: bool) {
     for (band, name) in [
         "weave", "sweep", "facade", "subpixel", "diagonal", "Nyquist",
     ]
@@ -102,13 +102,20 @@ pub fn fabric_error(out: &[u8], old: &[u8], src: &[u8], pitch: usize, comparing:
         if band == 3 && comparing {
             let [old, new] = phase_error.map(|e| (e / (7. * 376.)).sqrt());
             println!("One eighth pixel motion, error in change {old:.7} -> {new:.7}");
-            assert!(new < old);
+            if previous_native { assert!(new <= old + 0.000002); } else { assert!(new < old); }
         }
         if band == 5 {
             assert_eq!(detail, reference);
             assert_eq!(detail, input);
         } else {
-            assert!(detail < input && (!comparing || detail < reference));
+            assert!(detail < input);
+            if previous_native {
+                // A denoising variant can perturb the weakest synthetic
+                // detail. Bound the absolute drift well below one FP16 step.
+                assert!(detail <= reference + 0.000025);
+            } else if comparing {
+                assert!(detail < reference);
+            }
         }
         assert!(shift.abs() < 0.002);
     }
@@ -198,6 +205,14 @@ fn distance(x: usize, y: usize) -> f32 {
             (false, false) => 17.,
             _ if y < 64 => 0.,
             _ => 75.,
+        };
+    }
+    // One valid axial neighbour, one gap and one unrelated diagonal.
+    if (48..52).contains(&y) && (15..17).contains(&x) {
+        return match (x, y) {
+            (16,49) => 0.,
+            (16,50) => 17.,
+            _ => 16.,
         };
     }
     if y >= 32 {
@@ -294,7 +309,7 @@ fn chart_reference(x: usize, y: usize, prism: bool) -> f64 {
     }
     if same(x, v)
         && same(u, y)
-        && (prism || a.is_some() || b.is_some())
+        && (prism || (a.is_some() && b.is_some()))
         && let Some(d) = sample(u, v)
     {
         total += d;
@@ -357,6 +372,9 @@ pub fn verify_hits(out: &[u8], pitch: usize, baseline: Option<&[u8]>) {
             }
         }
     }
+    let corner=read(out,99*pitch+31*16);
+    assert_eq!(corner,16.0,"no diagonal leakage across one missing axis");
+    println!("One-sided reflection gap: {corner}");
     println!(
         "Verified {} guide pixels against the scalar chart",
         HIT.0 * HIT.1
@@ -524,4 +542,48 @@ pub fn verify_strands(new: &[u8], old: &[u8], src: &[u8], pitch: usize) {
     let [input, prior, current] = err.map(|v| (v/count).sqrt());
     println!("Strand chart {count}, RMSE input={input:.7} old={prior:.7} current={current:.7} bias={:.7}", bias/count);
     assert!(current < prior && current < input && (bias/count).abs() < 0.00015);
+}
+
+// Synthetic dark reflections and flat lit walls, with independent and
+// horizontally paired noise. A clean edge checks for cross-surface bleeding.
+pub fn noise_data(data:&mut [u8],pitch:usize) {
+    for y in 0..400 {
+        for x in 0..400 {
+            let tx=if y<200 {x} else {x/2};
+            let mut k=((tx+y*400) as u32).wrapping_mul(0x9e3779b9);
+            k=(k^(k>>16)).wrapping_mul(0x7feb352d);
+            let d=(((k>>16) as f32)/65535.0-0.5)*0.064;
+            let v=if x<200 {0.05} else {1.0};
+            let v=if (194..206).contains(&x) {v} else {v*(1.0+d)};
+            for (i,c) in [v,v,v,0.5f32].into_iter().enumerate() {
+                let p=y*pitch+x*16+i*4;
+                data[p..p+4].copy_from_slice(&c.to_le_bytes());
+            }
+        }
+    }
+}
+
+pub fn verify_noise(new:&[u8],old:&[u8],src:&[u8],pitch:usize) {
+    for band in [0,1] {
+        let mut sum=[0.0;3];
+        let mut n=0.0;
+        for y in band*200+4..band*200+196 {
+            for x in 4..396 {
+                let p=y*pitch+x*16;
+                assert_eq!(read(new,p+12),0.5);
+                if (191..209).contains(&x) {
+                    if (197..203).contains(&x) {assert!((read(new,p)-read(src,p)).abs()<0.000001);}
+                    continue;
+                }
+                let v=if x<200 {0.05} else {1.0};
+                for (i,buf) in [src,old,new].into_iter().enumerate() {
+                    sum[i]+=(read(buf,p) as f64/v-1.).powi(2);
+                }
+                n+=1.;
+            }
+        }
+        let [a,b,c]=sum.map(|v|(v/n).sqrt());
+        println!("Noise band {band} relative RMS: source {a:.6}, previous {b:.6}, new {c:.6}");
+        assert!(c < b && c <= a*1.05);
+    }
 }

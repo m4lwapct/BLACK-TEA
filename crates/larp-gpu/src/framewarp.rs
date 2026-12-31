@@ -1849,9 +1849,11 @@ impl FrameWarpEngine {
     }
 }
 
-// Only prepare device-only pipelines. NGX objects and size-dependent
-// render targets still belong to their original recording thread.
-pub(crate) fn warm_present(device: &ID3D12Device) {
+// Do not touch the swap chain, NGX, command lists or queues on a worker.
+pub(crate) fn warm_present(device: &ID3D12Device, window: [u32; 2]) {
+    if generation_path(false) == Some(WarpPath::RotationField) && crate::dlssfg::dlss_wanted() {
+        field::prime(device, window);
+    }
     static START: std::sync::Once = std::sync::Once::new();
     START.call_once(|| {
         let device = device.clone();

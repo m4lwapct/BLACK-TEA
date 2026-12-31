@@ -248,9 +248,49 @@ fn radeon_edges_only_adjust_minified_materials() {
     assert_eq!(material_offset(&d, Some(0.5)), 0.0);
 }
 
-/// The sampler the title made, with the switch's offset on its bias. Off (the
-/// default): `desc` as it came, at the cost of one `OnceLock` read.
+// Restrict filtering to dynamic repeating material samplers with usable mips.
+// Keep comparison, reduction, point, clamp and fixed LOD sampling intact.
+fn material_af(mut d: D3D12_SAMPLER_DESC, floor: u32) -> D3D12_SAMPLER_DESC {
+    if floor == 0
+        || d.AddressU != D3D12_TEXTURE_ADDRESS_MODE_WRAP
+        || d.AddressV != D3D12_TEXTURE_ADDRESS_MODE_WRAP
+        || !matches!(d.ComparisonFunc, D3D12_COMPARISON_FUNC_NEVER | D3D12_COMPARISON_FUNC_ALWAYS)
+        || !(d.MaxLOD - d.MinLOD >= 3.0)
+    {
+        return d;
+    }
+    // Only the Pro preset promotes trilinear. Keep the original LOD bias.
+    if d.Filter == D3D12_FILTER_ANISOTROPIC {
+        d.MaxAnisotropy = d.MaxAnisotropy.max(floor);
+    } else if floor == 16 && d.Filter == D3D12_FILTER_MIN_MAG_MIP_LINEAR {
+        d.Filter = D3D12_FILTER_ANISOTROPIC;
+        d.MaxAnisotropy = floor;
+    }
+    d
+}
+
+fn material_filter(desc: D3D12_SAMPLER_DESC) -> D3D12_SAMPLER_DESC {
+    static FLOOR: OnceLock<u32> = OnceLock::new();
+    let floor = *FLOOR.get_or_init(|| match std::env::var("BLACK_TEA_MATERIAL_AF").as_deref() {
+        Ok("4") => 4,
+        Ok("8") => 8,
+        Ok("16") => 16,
+        _ => 0,
+    });
+    let filtered = material_af(desc, floor);
+    if filtered.Filter != desc.Filter || filtered.MaxAnisotropy != desc.MaxAnisotropy {
+        static FIRST: [std::sync::Once; 2] = [const { std::sync::Once::new() }; 2];
+        let promoted = filtered.Filter != desc.Filter;
+        FIRST[usize::from(promoted)].call_once(|| {
+            tracing::info!(floor, promoted, previous = desc.MaxAnisotropy, "BLACK-TEA material filtering active");
+        });
+    }
+    filtered
+}
+
+/// Material filtering and explicit mip bias operate independently.
 pub(crate) fn adjust(desc: D3D12_SAMPLER_DESC) -> D3D12_SAMPLER_DESC {
+    let desc = material_filter(desc);
     let mode = mode();
     if mode == Mode::Off {
         if crate::fsr::edge_control() && crate::dlss::upscaler() == crate::dlss::FSR {
@@ -303,6 +343,47 @@ mod tests {
         w[10] = 1000.0f32.to_bits();
         words(&mut w);
         crate::sampler::console(&w)
+    }
+
+    #[test]
+    fn material_filter_preserves_bias_and_only_pro_promotes_trilinear() {
+        let mut d = desc(|w| {
+            w[6] = 1;
+            w[7] = 1;
+            w[11] = (-0.375_f32).to_bits();
+            w[16] = 8;
+        });
+        for floor in [0, 4, 8] {
+            assert_eq!(material_af(d, floor), d);
+        }
+        let pro = material_af(d, 16);
+        assert_eq!(pro, D3D12_SAMPLER_DESC { Filter: D3D12_FILTER_ANISOTROPIC, MaxAnisotropy: 16, ..d });
+        d.Filter = D3D12_FILTER_ANISOTROPIC;
+        for floor in [0, 4, 8, 16] {
+            for requested in [1, 2, 4, 8, 16] {
+                d.MaxAnisotropy = requested;
+                let expected = D3D12_SAMPLER_DESC { MaxAnisotropy: requested.max(floor), ..d };
+                assert_eq!(material_af(d, floor), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn material_filter_skips_shadows_fixed_mips_and_screen_views() {
+        let d = desc(|w| { w[6] = 1; w[7] = 1; });
+        for keep in [
+            D3D12_SAMPLER_DESC { AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP, ..d },
+            D3D12_SAMPLER_DESC { AddressV: D3D12_TEXTURE_ADDRESS_MODE_BORDER, ..d },
+            D3D12_SAMPLER_DESC { MaxLOD: 0.0, ..d },
+            D3D12_SAMPLER_DESC { MaxLOD: 2.0, ..d },
+            D3D12_SAMPLER_DESC { ComparisonFunc: D3D12_COMPARISON_FUNC_LESS_EQUAL, ..d },
+            D3D12_SAMPLER_DESC { Filter: D3D12_FILTER_MIN_MAG_MIP_POINT, ..d },
+            D3D12_SAMPLER_DESC { Filter: D3D12_FILTER_COMPARISON_ANISOTROPIC, ..d },
+            D3D12_SAMPLER_DESC { Filter: D3D12_FILTER_MINIMUM_ANISOTROPIC, ..d },
+            D3D12_SAMPLER_DESC { Filter: D3D12_FILTER_MAXIMUM_MIN_MAG_MIP_LINEAR, ..d },
+        ] {
+            assert_eq!(material_af(keep, 16), keep);
+        }
     }
 
     #[test]

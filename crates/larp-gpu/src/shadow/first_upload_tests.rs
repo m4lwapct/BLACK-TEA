@@ -237,3 +237,39 @@ fn refused_first_upload_preserves_pending_bytes_and_honors_a_winner() {
     }
     assert_idle();
 }
+
+#[cfg(all(windows, not(feature = "diagnostics")))]
+#[test]
+#[ignore = "isolated D3D12 adapter, run with BLACK_TEA_PARTIAL_UPLOADS=1"]
+fn partial_closes_queue_only_changed_bytes_and_full_discard() {
+    use crate::wcheap::{Lock, locked, unlocking};
+    assert_eq!(std::env::var("BLACK_TEA_PARTIAL_UPLOADS").as_deref(), Ok("1"));
+    crate::host::host().expect("hardware device");
+    assert_idle();
+    with_object(|bytes| {
+        let start = bytes.as_ptr() as usize;
+        let first = find(start as u64, 128).expect("object copy");
+        let first_sends = owned_sends(0);
+        assert_eq!(first_sends.len(), 1);
+        assert_eq!(first_sends[0].at, 0);
+        check_bytes(&first_sends[0], bytes);
+        let mut reference = bytes.to_vec();
+        for (at, n, mode) in [(19, 297, 2), (41, 561, 5), (bytes.len()-193, 193, 2), (87, 421, 4)] {
+            let lock = Lock { ptr: start + at, size: n, mode, resource: None };
+            locked(lock);
+            for (i, x) in bytes[at..at+n].iter_mut().enumerate() { *x = (i ^ at) as u8; }
+            if mode != 4 { REFUSE_CLOSE_ARENA.set(true); }
+            unlocking(lock);
+            let sends = owned_sends(0);
+            assert_eq!(sends.len(), 1);
+            let send = &sends[0];
+            let (off, len) = if mode == 4 { (0, bytes.len()) } else { (at, n) };
+            assert_eq!((send.at, send.len), (off as u64, len as u64));
+            assert!(Arc::ptr_eq(&first, &send.copy));
+            check_bytes(send, &bytes[off..off+len]);
+            reference[off..off+len].copy_from_slice(&bytes[off..off+len]);
+            assert_eq!(reference.as_slice(), bytes);
+        }
+    });
+    assert_idle();
+}

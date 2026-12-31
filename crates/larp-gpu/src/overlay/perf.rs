@@ -356,7 +356,7 @@ mod sampler {
 
     /// The panel's width in characters. The graph has a bar for each three
     /// pixels of it before scaling ([`GRAPH`] frames).
-    const COLUMNS: u16 = 30;
+    const COLUMNS: u16 = 32;
     const GRAPH: usize = COLUMNS as usize * 4;
     /// How often the panel is made anew.
     const REFRESH: Duration = Duration::from_millis(250);
@@ -701,7 +701,7 @@ mod sampler {
         let small: u64 = parts.iter().filter(|p| p.1 < ROW_LEAST).map(|p| p.1).sum();
         parts.retain(|p| p.1 >= ROW_LEAST);
         if small > 0 {
-            parts.push(("the smaller ones", small, other));
+            parts.push(("Other pools", small, other));
         }
         for (name, bytes, c) in parts {
             // The remainder's name in the panel's dim tone: its colour is
@@ -738,12 +738,12 @@ mod sampler {
             let mode = Size::of(self.toggles);
             let rate = if n > 0 && sum > 0.0 { format!("{:.0}", n as f32 * 1000.0 / sum) } else { "-".into() };
             let after = rate.len() as u16 * 2 + 1;
-            let mut head = vec![span(0, rate, Tone::Rgb(super::super::accent_rgb()))];
+            let mut head = vec![span(0, rate, Tone::Heading)];
             if mode == Size::Compact {
-                head.push(span(after, "FPS", Tone::Heading));
+                head.push(span(after, "FPS", Tone::Value));
                 return Panel { columns: (after + 3).max(10), rows: vec![Row { band: Band::Head, spans: head }] };
             }
-            head.push(span(after, "RENDER FPS", Tone::Heading));
+            head.push(span(after, "Render FPS", Tone::Value));
             if n > 0 {
                 head.push(right(format!("{:.1} ms", sum / n as f32), Tone::Value));
             }
@@ -781,20 +781,20 @@ mod sampler {
                 }
                 return Panel { columns: COLUMNS, rows };
             }
-            rows.push(Row { band: Band::Title, spans: vec![span(0, "BLACK-TEA", Tone::Heading), right("LAST 60 S", Tone::Dim)] });
+            rows.push(Row { band: Band::Title, spans: vec![span(0, "Frame pacing", Tone::Heading), right("Last 60 s", Tone::Dim)] });
             // The last minute's frames: the slowest hundredth and the
             // slowest thousandth of them, each as the mean of those
             // frames' times (at least one frame), and the longest.
             if let Some([one, tenth, longest]) = super::frame_lows(self.minute.iter().copied()) {
                 rows.push(line("1% low", rate_and_time(one), Tone::Value));
                 rows.push(line("0.1% low", rate_and_time(tenth), Tone::Value));
-                rows.push(line("longest", rate_and_time(longest), Tone::Dim));
+                rows.push(line("Longest", rate_and_time(longest), Tone::Dim));
             } else {
                 for label in ["1% low", "0.1% low", "longest"] {
                     rows.push(line(label, "-", Tone::Dim));
                 }
             }
-            rows.push(Row { band: Band::Title, spans: vec![span(0, "SYSTEM  /  LOAD", Tone::Heading), right("F9 / HIDE", Tone::Dim)] });
+            rows.push(Row { band: Band::Title, spans: vec![span(0, "System", Tone::Heading), right("F9 to hide", Tone::Dim)] });
             // The card's last second, from the frame line.
             let [busy, copied] = [&BUSY, &COPIED].map(|v| f32::from_bits(v.load(Ordering::Relaxed)));
             if !busy.is_nan() {
@@ -807,9 +807,9 @@ mod sampler {
                 rows.push(line("CPU", format!("{own:.0}%  PC {pc:.0}%"), tone));
                 if let Some(busiest) = busiest {
                     let tone = if busiest >= 90.0 { Tone::Fixed } else { Tone::Value };
-                    rows.push(line("busiest thread", format!("{busiest:.0}%"), tone));
+                    rows.push(line("Busiest thread", format!("{busiest:.0}%"), tone));
                 } else {
-                    rows.push(line("busiest thread", "-", Tone::Dim));
+                    rows.push(line("Busiest thread", "-", Tone::Dim));
                 }
             }
             // Memory: the process's private memory in the PC's physical
@@ -838,7 +838,7 @@ mod sampler {
             // made, those being made now and those queued behind them (the
             // queue's count holds both).
             let [made, loaded, making, waiting] = crate::pipeline::host_counts();
-            rows.push(line("pipelines", format!("{}", made + loaded), Tone::Value));
+            rows.push(line("Pipelines", format!("{}", made + loaded), Tone::Value));
             if waiting > 0 {
                 rows.push(line("compiling", format!("{making} now, {} queued", waiting.saturating_sub(making)), Tone::Fixed));
             }
@@ -854,7 +854,7 @@ mod sampler {
         let blocked = match fw.state {
             WarpState::MissingDll => Some(("no latewarp DLL", Tone::Fixed)),
             WarpState::NgxFailed => Some(("NGX failed", Tone::Fixed)),
-            WarpState::BlockedByFg if !fw.with_fg => Some(("off with FG (env)", Tone::Dim)),
+            WarpState::BlockedByFg if !fw.with_fg => Some(("paused during FG", Tone::Dim)),
             WarpState::BlockedByFg => Some(("FG unsupported", Tone::Fixed)),
             WarpState::FieldRefused => Some(("field refused", Tone::Fixed)),
             WarpState::Stretched => Some(("off: stretched", Tone::Dim)),

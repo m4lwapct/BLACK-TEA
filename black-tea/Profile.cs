@@ -151,6 +151,15 @@ partial record Preferences
     public Dictionary<string,string> Overrides {get;init;}=new();
     public Dictionary<string,string> LastProfile {get;init;}=new();
     public string Pick(string key,string alt="")=>Launch.TryGetValue(key,out var v)&&!string.IsNullOrWhiteSpace(v)?v:alt;
+    internal string ReflectionMode=>On("rawReflections")?"RAW":On("enhancedReflections")?"Enhanced":"Game";
+    internal Preferences Reflection(string mode)=>SetOption("rawReflections",mode=="RAW"?"On":"")
+        .SetOption("enhancedReflections",mode=="Enhanced"?"On":"");
+    internal Preferences Preparation(string mode)=>SetOption("prepareMode",mode=="balanced"?mode:"") with {FullPrep=mode=="full"};
+    internal Preferences Responsive() {
+        var p=Reset("reflex","frame_generation","frame_rate").SetOption("vsync","").SetOption("dlssInt8","")
+            with {Boost=true,FG=1,Mfg=false,NoTearing=false,Cap=0};
+        return Profile.WithValue(p,"frame_warp","off");
+    }
     public bool On(string key)=>Pick(key)=="On";
     public Preferences SetOption(string key,string value)
     {

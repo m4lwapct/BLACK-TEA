@@ -231,8 +231,59 @@ fn ultra_uses_known_values_only() {
     }
 }
 
+// Keep the denoiser choice independent from reflection quality. Both
+// enhanced paths use startup-only values from the game catalog. No
+// settings.ini mutation survives switching the launch option off.
+fn reflection_choice(s: &Setting) -> Option<(String, f64)> {
+    let choice = match s.key {
+        "mirror_quality" | "reflection_quality" | "water_quality" => "ultra",
+        "ssro_sample_count" => "8",
+        "water_reflection_res_x" => "2048",
+        "water_reflection_res_y" => "1024",
+        "water_reflection_ssr" => "on",
+        _ => return None,
+    };
+    s.choices.iter().find(|c| c.text == choice).map(|c| (c.text.to_owned(), c.value))
+}
+
+#[test]
+fn enhanced_reflections_use_catalog_limits_and_keep_render_scale() {
+    let v: Vec<_> = SETTINGS.iter().filter_map(|s| reflection_choice(s).map(|c| (s.key,c.1))).collect();
+    assert_eq!(v.len(), 7);
+    for pair in [("reflection_quality",3.0), ("ssro_sample_count",8.0), ("water_reflection_res_x",2048.0),
+                 ("water_reflection_res_y",1024.0), ("water_reflection_ssr",1.0)] {
+        assert!(v.contains(&pair));
+    }
+    assert!(v.iter().all(|(k,_)| !k.contains("scale")));
+}
+
+fn override_origin(s: &Setting) -> &'static str {
+    if std::env::var("BLACK_TEA_REFLECTIONS").as_deref() == Ok("1")
+        && reflection_choice(s).is_some() {
+        "BLACK_TEA_REFLECTIONS"
+    } else { s.env.unwrap_or("BLACK_TEA_ULTRA") }
+}
+
+// The console can supply water_quality=4, outside the PC catalog's
+// 0..=3. Never translate this unrecognised value down to the PC maximum.
+fn keep_title_water(key: &str, launch: bool, was: f64, requested: f64) -> bool {
+    launch && key == "water_quality" && requested == 3.0 && was > requested
+}
+
+#[test]
+fn enhanced_respects_title_water_above_catalog_max() {
+    assert!(keep_title_water("water_quality",true,4.0,3.0));
+    assert!(!keep_title_water("water_quality",true,1.0,3.0));
+    assert!(!keep_title_water("water_quality",false,4.0,3.0));
+    assert!(!keep_title_water("reflection_quality",true,4.0,3.0));
+}
+
 /// The environment's value for `s`, if a variable fixes it.
 fn env(s: &Setting) -> Option<(String, f64)> {
+    if std::env::var("BLACK_TEA_REFLECTIONS").as_deref() == Ok("1")
+        && let Some(v) = reflection_choice(s) {
+        return Some(v);
+    }
     if std::env::var("BLACK_TEA_ULTRA").as_deref() == Ok("1")
         && let Some(v) = ultra_choice(s, std::env::var("BLACK_TEA_RADEON").as_deref() == Ok("1")) {
         return Some(v);
@@ -317,7 +368,7 @@ fn parse_env_value(s: &Setting, var: &str, text: String) -> Option<(String, f64)
             _ => None,
         },
         Target::FirstPersonFov | Target::RainFix => None,
-        Target::NeuralRenderingScale => parse_scale_env(&text, 0.25, 1.0)
+        Target::NeuralRenderingScale => parse_scale_env(&text, 0.25, 2.0)
             .filter(|v| s.choices.iter().any(|c| c.value == *v)),
         Target::DrawScale => parse_scale_env(&text, 0.20, 1.50),
         Target::CrowdDensity | Target::TrafficDensity => parse_scale_env(&text, 0.0, 1.50),
@@ -561,7 +612,7 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
                     path.display(),
                     e.line,
                     e.key,
-                    o.def.env.unwrap_or("BLACK_TEA_ULTRA")
+                    override_origin(o.def)
                 );
             }
             continue;
@@ -595,7 +646,7 @@ fn install(path: PathBuf, file: file::File, opts: Vec<Opt>) {
         .filter_map(|o| {
             o.env
                 .as_ref()
-                .map(|(t, _)| format!("{}={t} ({})", o.def.key, o.def.env.unwrap_or("BLACK_TEA_ULTRA")))
+                .map(|(t, _)| format!("{}={t} ({})", o.def.key, override_origin(o.def)))
         })
         .collect();
     println!(
@@ -619,7 +670,7 @@ fn install(path: PathBuf, file: file::File, opts: Vec<Opt>) {
     );
     for o in opts.iter().filter(|o| matches!(o.def.target, Target::OutputSize { .. })) {
         let given = match &o.env {
-            Some((_, v)) => format!("{} from {}", o.number(*v), o.def.env.unwrap_or("BLACK_TEA_ULTRA")),
+            Some((_, v)) => format!("{} from {}", o.number(*v), override_origin(o.def)),
             None => "the title's own, its saved setting".to_owned(),
         };
         println!("resolution     the title's output size this run: {given}");
@@ -968,6 +1019,12 @@ pub unsafe fn applying(block: *mut u8) {
             Some(v) => {
                 if first {
                     o.title = Some(was);
+                }
+                if keep_title_water(o.def.key,o.env.is_some(),was,v) {
+                    if first {
+                        ours.push(format!("water_quality preserved (title {was} above catalog {v})"));
+                    }
+                    continue;
                 }
                 // SAFETY: as above, and writable (the caller).
                 unsafe { put(block, o.def.target, v) };
@@ -1686,7 +1743,7 @@ mod tests {
         assert_eq!(def.env, Some("BLACK_TEA_NR_SCALE"));
         assert_eq!(def.target.layer_default(), Some("100%"));
         assert_eq!(def.choices[0].text, "100%", "left at default, the model works at full size");
-        for (text, scale) in [("100%", 1.0), ("75%", 0.75), ("50%", 0.5), ("25%", 0.25)] {
+        for (text, scale) in [("100%", 1.0), ("75%", 0.75), ("50%", 0.5), ("25%", 0.25), ("200%", 2.0)] {
             let pick = parse(def, text).unwrap().expect("one of the choices");
             assert_eq!(def.choices[pick].value, scale);
         }

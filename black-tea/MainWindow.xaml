@@ -2,6 +2,53 @@
     PreviewKeyDown="LauncherKeys" Title="BLACK-TEA" Width="1156" Height="796" MinWidth="780" MinHeight="585" WindowStartupLocation="CenterScreen"
     Background="#09090B" Foreground="#FAF7F6" FontFamily="Segoe UI" FontSize="14" TextOptions.TextFormattingMode="Display">
   <Window.Resources>
+    <BooleanToVisibilityConverter x:Key="VisibleIf"/>
+    <Style x:Key="Switch" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="#AEB3C5"/>
+      <Setter Property="FontSize" Value="16"/><Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Cursor" Value="Hand"/><Setter Property="Margin" Value="0,0,22,0"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="RadioButton">
+          <Border Background="Transparent" x:Name="SwitchLine" BorderThickness="0,0,0,3" Padding="0,1,1,8">
+            <ContentPresenter VerticalAlignment="Center"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="#FF98A7"/></Trigger>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter Property="Foreground" Value="White"/>
+              <Setter TargetName="SwitchLine" Property="BorderBrush" Value="#FF546F"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value></Setter>
+    </Style>
+    <Style x:Key="PlayMode" TargetType="RadioButton">
+      <Setter Property="Cursor" Value="Hand"/><Setter Property="Foreground" Value="#F0F1F8"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="RadioButton">
+          <Border x:Name="ModeBox" Padding="10,0" Background="#0AADB4E0" CornerRadius="10" Margin="0,2" BorderThickness="1" BorderBrush="Transparent">
+            <Grid VerticalAlignment="Center">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="32"/><ColumnDefinition Width="118"/><ColumnDefinition/><ColumnDefinition Width="20"/></Grid.ColumnDefinitions>
+              <TextBlock x:Name="ModeIcon" Text="{TemplateBinding Tag}" FontFamily="Segoe MDL2 Assets" Foreground="#BFC2D1" FontSize="17" VerticalAlignment="Center"/>
+              <ContentPresenter Grid.Column="1" VerticalAlignment="Center" TextElement.FontWeight="SemiBold"/>
+              <TextBlock Grid.Column="2" Text="{Binding RelativeSource={RelativeSource TemplatedParent}, Path=ToolTip}" FontSize="12.5" Foreground="#B9BFD1" VerticalAlignment="Center"/>
+              <Ellipse Grid.Column="3" x:Name="Radio" Width="15" Height="15" Stroke="#565B6A"/>
+              <TextBlock Grid.Column="3" x:Name="Check" Text="&#xE73E;" FontFamily="Segoe MDL2 Assets" Foreground="#FF7187" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="17" Visibility="Hidden"/>
+            </Grid>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ModeBox" Property="Background" Value="#212430"/></Trigger>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter TargetName="ModeBox" Property="Background" Value="#36202C"/>
+              <Setter TargetName="ModeBox" Property="BorderBrush" Value="#B33E56"/>
+              <Setter TargetName="ModeIcon" Property="Foreground" Value="#FF8193"/>
+              <Setter TargetName="Radio" Property="Visibility" Value="Hidden"/>
+              <Setter TargetName="Check" Property="Visibility" Value="Visible"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value></Setter>
+    </Style>
     <Style x:Key="StudioBar" TargetType="ScrollBar">
       <Setter Property="Width" Value="10"/>
       <Setter Property="Template"><Setter.Value>
@@ -17,7 +64,7 @@
       </Setter.Value></Setter>
     </Style>
     <Style TargetType="Button">
-      <Setter Property="Background" Value="#2D292C"/><Setter Property="Foreground" Value="#FAF7F6"/>
+      <Setter Property="Background" Value="#292D3B"/><Setter Property="Foreground" Value="#FAF7F6"/>
       <Setter Property="Padding" Value="14,8"/><Setter Property="Cursor" Value="Hand"/>
       <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="MinHeight" Value="34"/>
       <Setter Property="Template">
@@ -34,16 +81,16 @@
       </Setter>
     </Style>
     <Style TargetType="RadioButton">
-      <Setter Property="Foreground" Value="#C2B7BA"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Foreground" Value="#B9BFD0"/><Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template"><Setter.Value>
         <ControlTemplate TargetType="RadioButton">
-          <Border x:Name="Choice" Background="#131115" Margin="2" CornerRadius="10" Padding="4,7">
+          <Border x:Name="Choice" Background="#0E1018" Margin="2" CornerRadius="10" Padding="4,7">
             <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
           </Border>
           <ControlTemplate.Triggers>
-            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Choice" Property="Background" Value="#423539"/></Trigger>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Choice" Property="Background" Value="#343747"/></Trigger>
             <Trigger Property="IsChecked" Value="True">
-              <Setter TargetName="Choice" Property="Background" Value="#B42737"/>
+              <Setter TargetName="Choice" Property="Background" Value="#AD2948"/>
               <Setter Property="Foreground" Value="#FFF3F5"/><Setter Property="FontWeight" Value="SemiBold"/>
             </Trigger>
           </ControlTemplate.Triggers>
@@ -51,12 +98,14 @@
       </Setter.Value></Setter>
     </Style>
     <Style x:Key="Hint" TargetType="TextBlock">
-      <Setter Property="Foreground" Value="#C2B7BA"/><Setter Property="FlowDirection" Value="LeftToRight"/>
+      <Setter Property="Foreground" Value="#B9BFD0"/><Setter Property="FlowDirection" Value="LeftToRight"/>
       <Setter Property="VerticalAlignment" Value="Center"/>
     </Style>
     <Style x:Key="Card" TargetType="Border">
-      <Setter Property="Background" Value="#AE211F29"/><Setter Property="CornerRadius" Value="18"/>
-      <Setter Property="BorderBrush" Value="#2BFFFFFF"/><Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Background"><Setter.Value><LinearGradientBrush StartPoint=".1,0" EndPoint=".8,1">
+        <GradientStop Color="#F61C1E29"/><GradientStop Color="#F613151F" Offset="1"/>
+      </LinearGradientBrush></Setter.Value></Setter><Setter Property="CornerRadius" Value="18"/>
+      <Setter Property="BorderBrush" Value="#1DFFFFFF"/><Setter Property="BorderThickness" Value="1"/>
       <Setter Property="Padding" Value="20,16"/>
     </Style>
     <Style TargetType="CheckBox">
@@ -72,11 +121,11 @@
           </StackPanel>
           <ControlTemplate.Triggers>
             <Trigger Property="IsChecked" Value="True">
-              <Setter TargetName="Toggle" Property="Background" Value="#FF6965"/>
-              <Setter TargetName="Toggle" Property="BorderBrush" Value="#FF6965"/>
+              <Setter TargetName="Toggle" Property="Background" Value="#FF6B83"/>
+              <Setter TargetName="Toggle" Property="BorderBrush" Value="#FF6B83"/>
               <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
             </Trigger>
-            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Toggle" Property="BorderBrush" Value="#FF9890"/></Trigger>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Toggle" Property="BorderBrush" Value="#FF9AAA"/></Trigger>
             <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".42"/></Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -90,13 +139,13 @@
     </Style>
     <Style x:Key="Number" TargetType="TextBlock">
       <Setter Property="FontSize" Value="26"/><Setter Property="FontWeight" Value="SemiBold"/>
-      <Setter Property="Foreground" Value="#FF6965"/>
+      <Setter Property="Foreground" Value="#FF6B83"/>
     </Style>
     <Style x:Key="Tab" TargetType="RadioButton">
-      <Setter Property="Foreground" Value="#C2B7BA"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Foreground" Value="#B9BFD0"/><Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template"><Setter.Value>
         <ControlTemplate TargetType="RadioButton">
-          <Border Background="Transparent" Padding="10,8" Margin="0,2" CornerRadius="2,8,8,2" BorderThickness="3,0,0,0" BorderBrush="Transparent" x:Name="Underline">
+          <Border Background="Transparent" Padding="10,5" Margin="0,1" CornerRadius="8" BorderThickness="3,0,0,0" BorderBrush="Transparent" x:Name="Underline">
             <StackPanel Orientation="Horizontal">
               <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="15" VerticalAlignment="Center" Text="{TemplateBinding Tag}" Margin="0,0,12,0"/>
               <ContentPresenter VerticalAlignment="Center"/>
@@ -105,7 +154,7 @@
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="#FAF7F6"/></Trigger>
             <Trigger Property="IsChecked" Value="True">
-              <Setter TargetName="Underline" Property="BorderBrush" Value="#FF6965"/><Setter TargetName="Underline" Property="Background" Value="#48151B"/>
+              <Setter TargetName="Underline" Property="BorderBrush" Value="#FF6B83"/><Setter TargetName="Underline" Property="Background" Value="#43212E"/>
               <Setter Property="Foreground" Value="#FFF3F5"/><Setter Property="FontWeight" Value="SemiBold"/>
             </Trigger>
           </ControlTemplate.Triggers>
@@ -113,22 +162,22 @@
       </Setter.Value></Setter>
     </Style>
     <Style x:Key="Picker" TargetType="ComboBox">
-      <Setter Property="Foreground" Value="#FF9890"/><Setter Property="Background" Value="#2D1A1E"/>
+      <Setter Property="Foreground" Value="#FF9AAA"/><Setter Property="Background" Value="#242736"/>
       <Setter Property="Cursor" Value="Hand"/><Setter Property="FontWeight" Value="SemiBold"/>
       <Setter Property="Template"><Setter.Value>
         <ControlTemplate TargetType="ComboBox">
           <Grid>
             <ToggleButton IsChecked="{Binding IsDropDownOpen,Mode=TwoWay,RelativeSource={RelativeSource TemplatedParent}}" Focusable="False">
               <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
-                <Border Background="#2D1A1E" CornerRadius="6" x:Name="box">
-                  <Path Stroke="#FF6965" StrokeThickness="1.7" Data="M0 0 L5 5 L10 0" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,15,0"/>
+                <Border Background="#242736" CornerRadius="6" x:Name="box">
+                  <Path Stroke="#FF6B83" StrokeThickness="1.7" Data="M0 0 L5 5 L10 0" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,15,0"/>
                 </Border>
-                <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="box" Property="Background" Value="#48151B"/></Trigger></ControlTemplate.Triggers>
+                <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="box" Property="Background" Value="#43212E"/></Trigger></ControlTemplate.Triggers>
               </ControlTemplate></ToggleButton.Template>
             </ToggleButton>
             <TextBlock Text="{TemplateBinding Text}" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="13,0,34,0" TextTrimming="CharacterEllipsis" IsHitTestVisible="False"/>
             <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" AllowsTransparency="True" Focusable="False">
-              <Border Background="#2D292C" Width="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" CornerRadius="5" BorderThickness="1" BorderBrush="#423539" Padding="4">
+              <Border Background="#292D3B" Width="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" CornerRadius="5" BorderThickness="1" BorderBrush="#343747" Padding="4">
                 <ScrollViewer MaxHeight="270" VerticalScrollBarVisibility="Auto"><ItemsPresenter/></ScrollViewer>
               </Border>
             </Popup>
@@ -140,8 +189,8 @@
           <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBoxItem">
             <Border x:Name="Item" Padding="10,6" CornerRadius="4" Background="Transparent"><ContentPresenter/></Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsSelected" Value="True"><Setter TargetName="Item" Property="Background" Value="#48151B"/></Trigger>
-              <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Item" Property="Background" Value="#423539"/></Trigger>
+              <Trigger Property="IsSelected" Value="True"><Setter TargetName="Item" Property="Background" Value="#43212E"/></Trigger>
+              <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Item" Property="Background" Value="#343747"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate></Setter.Value></Setter>
         </Style>
@@ -149,7 +198,7 @@
     </Style>
     <Style TargetType="TextBox">
       <Setter Property="Background" Value="#09090B"/><Setter Property="Foreground" Value="#FAF7F6"/>
-      <Setter Property="CaretBrush" Value="#FF6965"/><Setter Property="BorderBrush" Value="#423539"/>
+      <Setter Property="CaretBrush" Value="#FF6B83"/><Setter Property="BorderBrush" Value="#343747"/>
       <Setter Property="Padding" Value="11,6"/><Setter Property="VerticalContentAlignment" Value="Center"/>
     </Style>
   </Window.Resources>
@@ -157,13 +206,13 @@
     <Grid Width="1136" Height="742" x:Name="Surface">
       <Grid.Background>
         <RadialGradientBrush Center="0.76,0.07" GradientOrigin="0.76,0.07" RadiusX="0.85" RadiusY="1.05">
-          <GradientStop Color="#B6541725"/>
-          <GradientStop Color="#C91E1018" Offset=".43"/>
-          <GradientStop Color="#DA090A10" Offset="1"/>
+          <GradientStop Color="#FF331523"/>
+          <GradientStop Color="#FF11121B" Offset=".43"/>
+          <GradientStop Color="#FF0A0B11" Offset="1"/>
         </RadialGradientBrush>
       </Grid.Background>
       <Grid x:Name="Workspace">
-      <Border Width="184" HorizontalAlignment="Left" Background="#9410121C" BorderThickness="0,0,1,0" BorderBrush="#22FFFFFF">
+      <Border Width="184" HorizontalAlignment="Left" Background="#FB10111A" BorderThickness="0,0,1,0" BorderBrush="#22FFFFFF">
         <Grid Margin="12,0">
           <StackPanel Orientation="Horizontal" Height="67" VerticalAlignment="Top" Margin="5,0,0,0">
           <Canvas Width="28" Height="34">
@@ -176,31 +225,34 @@
           </Canvas>
           <TextBlock Margin="8,0,0,0" VerticalAlignment="Center" FontFamily="Segoe UI Black" FontSize="19"><Run Text="BLACK"/><Run Foreground="#FF453F" Text="-TEA"/></TextBlock>
           </StackPanel>
-          <StackPanel x:Name="Navigation" VerticalAlignment="Top" Margin="0,77,0,0">
-            <RadioButton x:Name="HomeTab" Style="{StaticResource Tab}" Tag="&#xE768;" Content="Launch" Click="Page_Click" Height="37" Margin="0,0,0,0" IsChecked="True"/>
-            <RadioButton x:Name="DisplayTab" Style="{StaticResource Tab}" Tag="&#xE7F4;" Content="Display" Click="Page_Click" Height="37" Margin="0,0,0,0"/>
-            <RadioButton x:Name="StableTab" Style="{StaticResource Tab}" Tag="&#xE83D;" Content="Stability" Click="Page_Click" Height="37" Margin="0,0,0,0"/>
-            <RadioButton x:Name="ReviewTab" Style="{StaticResource Tab}" Tag="&#xE9D9;" Content="Diagnostics" Click="Page_Click" Height="37" Margin="0,0,0,0"/>
-            <RadioButton x:Name="Tab4" Style="{StaticResource Tab}" Tag="&#xE7FC;" Content="Game &amp; edition" Click="Page_Click" Height="37" Margin="0,18,0,0"/>
-            <RadioButton x:Name="Tab5" Style="{StaticResource Tab}" Tag="&#xE722;" Content="Upscaling" Click="Page_Click" Height="37" Margin="0,0,0,0"/>
-            <RadioButton x:Name="Tab6" Style="{StaticResource Tab}" Tag="&#xE774;" Content="World &amp; effects" Click="Page_Click" Height="37" Margin="0,0,0,0"/>
-            <RadioButton x:Name="Tab7" Style="{StaticResource Tab}" Tag="&#xE7FC;" Content="Controller" Click="Page_Click" Height="37" Margin="0,0,0,0"/>
-            <RadioButton x:Name="Tab8" Style="{StaticResource Tab}" Tag="&#xE765;" Content="Keyboard" Click="Page_Click" Height="37" Margin="0,0,0,0"/>
-            <RadioButton x:Name="Tab9" Style="{StaticResource Tab}" Tag="&#xE713;" Content="Engine &amp; HUD" Click="Page_Click" Height="37" Margin="0,0,0,0"/>
-            <RadioButton x:Name="Tab10" Style="{StaticResource Tab}" Tag="&#xE9D2;" Content="Experimental" Click="Page_Click" Height="37" Margin="0,0,0,0"/>
-            <RadioButton x:Name="Tab11" Style="{StaticResource Tab}" Tag="&#xE8B7;" Content="Files &amp; mods" Click="Page_Click" Height="37" Margin="0,18,0,0"/>
-            <RadioButton x:Name="Tab12" Style="{StaticResource Tab}" Tag="&#xE9F9;" Content="System &amp; logs" Click="Page_Click" Height="37" Margin="0,0,0,0"/>
+          <StackPanel x:Name="Navigation" VerticalAlignment="Top" Margin="0,68,0,0">
+            <TextBlock Text="PLAY" FontSize="10.5" FontWeight="Bold" Foreground="#959BAF" Margin="13,7,0,3"/>
+            <RadioButton x:Name="HomeTab" Style="{StaticResource Tab}" Tag="&#xE768;" Content="Launch" Click="Page_Click" Height="34" Margin="0" IsChecked="True"/>
+            <RadioButton x:Name="Tab4" Style="{StaticResource Tab}" Tag="&#xE7FC;" Content="Game edition" Click="Page_Click" Height="34" Margin="0"/>
+            <RadioButton x:Name="DisplayTab" Style="{StaticResource Tab}" Tag="&#xE7F4;" Content="Display" Click="Page_Click" Height="34" Margin="0"/>
+            <TextBlock Text="GRAPHICS" FontSize="10.5" FontWeight="Bold" Foreground="#959BAF" Margin="13,7,0,3"/>
+            <RadioButton x:Name="Tab5" Style="{StaticResource Tab}" Tag="&#xE722;" Content="Upscaling &amp; FG" Click="Page_Click" Height="34" Margin="0"/>
+            <RadioButton x:Name="Tab6" Style="{StaticResource Tab}" Tag="&#xE774;" Content="World &amp; effects" Click="Page_Click" Height="34" Margin="0"/>
+            <RadioButton x:Name="Tab9" Style="{StaticResource Tab}" Tag="&#xE713;" Content="Engine &amp; HUD" Click="Page_Click" Height="34" Margin="0"/>
+            <RadioButton x:Name="StableTab" Style="{StaticResource Tab}" Tag="&#xE83D;" Content="Stability" Click="Page_Click" Height="34" Margin="0"/>
+            <RadioButton x:Name="Tab10" Style="{StaticResource Tab}" Tag="&#xE9D2;" Content="Advanced" Click="Page_Click" Height="34" Margin="0"/>
+            <TextBlock Text="INPUT &amp; TOOLS" FontSize="10.5" FontWeight="Bold" Foreground="#959BAF" Margin="13,7,0,3"/>
+            <RadioButton x:Name="Tab7" Style="{StaticResource Tab}" Tag="&#xE7FC;" Content="Controller" Click="Page_Click" Height="34" Margin="0"/>
+            <RadioButton x:Name="Tab8" Style="{StaticResource Tab}" Tag="&#xE765;" Content="Keyboard" Click="Page_Click" Height="34" Margin="0"/>
+            <RadioButton x:Name="Tab11" Style="{StaticResource Tab}" Tag="&#xE8B7;" Content="Files &amp; mods" Click="Page_Click" Height="34" Margin="0"/>
+            <RadioButton x:Name="ReviewTab" Style="{StaticResource Tab}" Tag="&#xE9D9;" Content="Diagnostics" Click="Page_Click" Height="34" Margin="0"/>
+            <RadioButton x:Name="Tab12" Style="{StaticResource Tab}" Tag="&#xE9F9;" Content="System &amp; logs" Click="Page_Click" Height="34" Margin="0"/>
           </StackPanel>
           <StackPanel VerticalAlignment="Bottom" Margin="0,0,0,17">
-            <Button Click="Telegram_Click" Margin="0,0,0,6" Padding="6,6" Background="#38DE3144" ToolTip="https://t.me/blacktea_vi">
+            <Button Click="Telegram_Click" Margin="0,0,0,6" Padding="6,6" Background="#252A37" ToolTip="https://t.me/blacktea_vi">
               <StackPanel Orientation="Horizontal">
                 <Path Fill="#FF938E" Data="M0,7 L17,0 L13,16 L7,11 L5,14 L5,10 L14,3 L4,9 Z" Margin="0,0,9,0"/>
                 <TextBlock Text="Telegram" FontWeight="SemiBold" FontSize="13"/>
               </StackPanel>
             </Button>
-            <Button x:Name="HudLink" Content="F9   Frame display" Click="Hud_Click" Foreground="#FF6965" Background="#301417" FontSize="13" Padding="5,6" ToolTip="Set startup view, position and size"/>
-            <TextBlock Text="F10   Live settings" HorizontalAlignment="Center" Foreground="#C2B7BA" FontSize="12" Margin="0,7,0,10"/>
-            <TextBlock Text="VERSION    0.8.1" HorizontalAlignment="Center" Foreground="#FF9890" FontSize="11" FontWeight="SemiBold"/>
+            <Button x:Name="HudLink" Content="F9   Frame display" Click="Hud_Click" Foreground="#FF6B83" Background="#212432" FontSize="13" Padding="5,6" ToolTip="Set startup view, position and size"/>
+            <TextBlock Text="F10   Live settings" HorizontalAlignment="Center" Foreground="#B9BFD0" FontSize="12" Margin="0,7,0,10"/>
+            <TextBlock Text="VERSION    0.8.5" HorizontalAlignment="Center" Foreground="#FF9AAA" FontSize="11" FontWeight="SemiBold"/>
           </StackPanel>
         </Grid>
       </Border>
@@ -211,26 +263,38 @@
         </Grid.RowDefinitions>
         <TextBlock x:Name="PageTitle" Text="Launch" VerticalAlignment="Center" FontSize="25" FontWeight="SemiBold"/>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" Margin="232,0,0,0">
-          <Button x:Name="Quick" VerticalAlignment="Center" Click="Quick_Click" Foreground="#FF9890" Background="#2D1A1E" Content="PC presets" ToolTip="Compare PC presets and preview Auto tune."/>
+          <Button x:Name="Quick" VerticalAlignment="Center" Click="Quick_Click" Foreground="#FF9AAA" Background="#242736" Content="PC presets" ToolTip="Compare PC presets and preview Auto tune."/>
           <Button x:Name="TransferSettings" Click="Looks_Click" Margin="7,0,0,0" VerticalAlignment="Center" FontSize="13"
                   Content="Transfer settings" Foreground="#F6D6D6" Background="#30232A" ToolTip="Preview a VODKA settings.ini or share a portable picture profile"/>
         </StackPanel>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-          <Ellipse Width="7" Height="7" Fill="#FF4946" Margin="0,1,9,0"/>
+          <Ellipse Width="7" Height="7" Fill="#FF6580" Margin="0,1,9,0"/>
           <TextBlock x:Name="Hardware" MaxWidth="395" TextTrimming="CharacterEllipsis" Foreground="#E2DADC" FontSize="13" FontWeight="SemiBold"/>
         </StackPanel>
-        <Border x:Name="Hero" Grid.Row="1" CornerRadius="15" BorderBrush="#452023" BorderThickness="1">
-          <Border.Background><SolidColorBrush Color="#060405"/></Border.Background>
+        <Border x:Name="Hero" Grid.Row="1" CornerRadius="15" BorderBrush="#593141" BorderThickness="1">
+          <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+            <GradientStop Color="#281622"/><GradientStop Color="#101119" Offset=".45"/>
+            <GradientStop Color="#101119" Offset="1"/>
+          </LinearGradientBrush></Border.Background>
           <Grid>
-            <Grid Width="470" HorizontalAlignment="Left">
+            <Grid Width="470" HorizontalAlignment="Right">
+              <Grid.Style>
+                <Style TargetType="Grid">
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding ElementName=Brew, Path=Visibility}" Value="Visible">
+                      <Setter Property="Visibility" Value="Hidden"/>
+                    </DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </Grid.Style>
               <Grid.Clip><RectangleGeometry Rect="0,0,470,202" RadiusX="15" RadiusY="15"/></Grid.Clip>
               <tea:TeaPortrait x:Name="Portrait" />
-              <Border IsHitTestVisible="False" Width="92" HorizontalAlignment="Right">
+              <Border IsHitTestVisible="False" Width="136" HorizontalAlignment="Left">
                 <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                  <GradientStop Color="#00060405"/><GradientStop Color="#060405" Offset="1"/>
+                  <GradientStop Color="#101119"/><GradientStop Color="#00101119" Offset="1"/>
                 </LinearGradientBrush></Border.Background>
               </Border>
-              <Border HorizontalAlignment="Left" VerticalAlignment="Bottom" Background="#DE130D11"
+              <Border HorizontalAlignment="Right" VerticalAlignment="Bottom" Background="#C40E0F18"
                   Margin="14" Padding="9,5" CornerRadius="7" IsHitTestVisible="False">
                 <StackPanel Orientation="Horizontal">
                   <Path Stroke="#FF807D" StrokeThickness="1.3" Data="M0,5 C0,1 14,1 14,5 C14,9 3,9 1,6 M1,6 L1,10 M1,6 L5,6" Margin="0,1,7,0"/>
@@ -238,7 +302,7 @@
                 </StackPanel>
               </Border>
             </Grid>
-            <Border x:Name="Brew" Visibility="Collapsed" Background="#FA17080C" Margin="22,22,438,22" CornerRadius="12" BorderBrush="#853842" BorderThickness="1">
+            <Border x:Name="Brew" Visibility="Collapsed" Background="#FA17080C" Margin="454,22,22,22" CornerRadius="12" BorderBrush="#853842" BorderThickness="1">
               <Grid Margin="17">
                 <Canvas Width="116" Height="116" HorizontalAlignment="Left" VerticalAlignment="Center">
                   <Ellipse Width="116" Height="116" Stroke="#523B3F" StrokeThickness="2" StrokeDashArray="1,3"/>
@@ -249,18 +313,19 @@
                   <TextBlock x:Name="Percent" Foreground="#FF7481" Width="116" Canvas.Top="41" TextAlignment="Center" FontSize="24" FontWeight="Bold"/>
                 </Canvas>
                 <StackPanel Margin="139,0,0,0" VerticalAlignment="Center">
-                  <TextBlock Text="SHADER CACHE" Foreground="#FF6965" FontSize="11" FontWeight="Bold"/>
+                  <TextBlock Text="SHADER CACHE" Foreground="#FF6B83" FontSize="11" FontWeight="Bold"/>
                   <TextBlock x:Name="Batch" FontSize="20" FontWeight="SemiBold" Margin="0,6"/>
                   <TextBlock x:Name="DoneCount" FontSize="13" Foreground="#E0D5D6" TextWrapping="Wrap"/>
                 </StackPanel>
               </Grid>
             </Border>
-            <StackPanel Margin="0,18,24,0" Width="384" HorizontalAlignment="Right">
-              <TextBlock x:Name="Activity" Text="G A M E   /   R E A D Y" FontWeight="Bold" FontSize="11" Foreground="#FF6965"/>
-              <TextBlock x:Name="Headline" FontSize="28" FontWeight="Bold" Margin="0,5,0,5"/>
+            <StackPanel Margin="28,15,0,0" Width="398" HorizontalAlignment="Left">
+              <TextBlock x:Name="Activity" Text="G A M E   /   R E A D Y" FontWeight="Bold" FontSize="11" Foreground="#FF6B83"/>
+              <TextBlock x:Name="Headline" FontSize="34" FontWeight="Bold" Margin="0,5,0,5"/>
               <TextBlock x:Name="Subline" Foreground="#E2DADC" FontSize="14" TextTrimming="CharacterEllipsis"/>
-              <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
-                <Button x:Name="Play" Background="#D6212E" Foreground="#FFFFFF" Click="Play_Click" Padding="16,10" MinWidth="147">
+              <StackPanel Orientation="Horizontal" Margin="0,13,0,0">
+                <Button x:Name="Play" Foreground="#FFFFFF" Click="Play_Click" Padding="16,10" MinWidth="161">
+                  <Button.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#EE3850"/><GradientStop Color="#BA1634" Offset="1"/></LinearGradientBrush></Button.Background>
                   <StackPanel Orientation="Horizontal">
                     <Path Margin="0,1,10,0" Fill="#FFFFFF" Data="M0 0 L11 7 0 14Z" VerticalAlignment="Center"/>
                     <TextBlock x:Name="PlayLabel" Text="Play game" FontSize="16" FontWeight="Bold"/>
@@ -272,13 +337,13 @@
                     <TextBlock x:Name="StopText" Text="Stop game" FontSize="16" FontWeight="Bold"/>
                   </StackPanel>
                 </Button>
-                <Button x:Name="Warm" Margin="10,0,0,0" Content="Prepare shaders" Click="Warm_Click" Background="#41252B" Padding="20,10"/>
-                <TextBlock x:Name="Elapsed" Visibility="Collapsed" Margin="20,0,0,0" VerticalAlignment="Center" FontFamily="Consolas" Foreground="#FF9890" FontSize="17"/>
+                <Button x:Name="Warm" Margin="10,0,0,0" ToolTip="Prepare shaders before playing. Choose a preparation mode under Setup." Content="Prepare shaders" Click="Warm_Click" Background="#333443" Padding="20,10"/>
+                <TextBlock x:Name="Elapsed" Visibility="Collapsed" Margin="20,0,0,0" VerticalAlignment="Center" FontFamily="Consolas" Foreground="#FF9AAA" FontSize="17"/>
               </StackPanel>
               <Grid Margin="0,13,5,0" Height="19" ToolTip="Installed video memory. On a single supported NVIDIA GPU, usage includes other apps. Game samples are labeled separately.">
                 <TextBlock x:Name="MemoryLabel" Text="VRAM" FontWeight="SemiBold" FontSize="12" Foreground="#DDCDD0" VerticalAlignment="Center"/>
                 <Border x:Name="MemoryTrack" Background="#32242B" Width="169" Height="5" CornerRadius="2" HorizontalAlignment="Right">
-                  <Border x:Name="MemoryBar" Background="#FF4653" HorizontalAlignment="Left" Width="0" CornerRadius="2"/>
+                  <Border x:Name="MemoryBar" Background="#FF5872" HorizontalAlignment="Left" Width="0" CornerRadius="2"/>
                 </Border>
               </Grid>
             </StackPanel>
@@ -286,23 +351,24 @@
         </Border>
         <Grid Grid.Row="3" x:Name="Controls">
           <Grid.ColumnDefinitions><ColumnDefinition Width="486"/><ColumnDefinition Width="16"/><ColumnDefinition/></Grid.ColumnDefinitions>
-          <Border Style="{StaticResource Card}">
+          <Border x:Name="RenderPane" Style="{StaticResource Card}" Padding="20,14">
             <StackPanel>
-              <Grid>
-                <StackPanel Orientation="Horizontal"><TextBlock Text="Render mode" FontSize="19" FontWeight="SemiBold"/>
+              <Grid Height="37">
+                <StackPanel Orientation="Horizontal">
+                  <RadioButton x:Name="ModeTab" GroupName="PlaySettings" Style="{StaticResource Switch}" Content="Play style"/>
+                  <RadioButton x:Name="OutputTab" IsChecked="True" GroupName="PlaySettings" Style="{StaticResource Switch}" Content="Resolution &amp; FPS"/>
                 </StackPanel>
-                <TextBlock x:Name="PolicyLabel" Text="STABLE" HorizontalAlignment="Right" Foreground="#FF4946" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
+                <TextBlock x:Name="PolicyLabel" Text="CAP" HorizontalAlignment="Right" Foreground="#FF8799" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
               </Grid>
-              <Grid x:Name="Priorities" ToolTip="Choose the render mode for your next session." Margin="-2,10,-2,7">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="62*"/><ColumnDefinition Width="89*"/><ColumnDefinition Width="88*"/>
-                  <ColumnDefinition Width="75*"/><ColumnDefinition Width="132*"/>
-                </Grid.ColumnDefinitions>
-              </Grid>
-              <TextBlock x:Name="ModeHint" TextWrapping="Wrap" Foreground="#D7C8CB" FontSize="13" Margin="0,0,0,10"/>
-              <Grid Margin="0,1,0,4">
-                <TextBlock Text="RENDERER" FontSize="10" FontWeight="Bold" Foreground="#BA989E"/>
-                <TextBlock Text="OUTPUT" FontSize="10" FontWeight="Bold" Foreground="#BA989E" Margin="154,0,0,0"/>
+              <Border Height="1" Background="#323542" Margin="0,0,0,9"/>
+              <StackPanel Visibility="{Binding IsChecked, ElementName=ModeTab, Converter={StaticResource VisibleIf}}">
+                <UniformGrid x:Name="Priorities" Columns="1" Height="234" ToolTip="Choose the render mode for your next session."/>
+                <TextBlock x:Name="ModeHint" TextTrimming="CharacterEllipsis" Foreground="#B6BACC" FontSize="13" Margin="6,8,0,0"/>
+              </StackPanel>
+              <StackPanel Visibility="{Binding IsChecked, ElementName=OutputTab, Converter={StaticResource VisibleIf}}" Margin="0,6,0,0">
+              <Grid x:Name="ScalingHeaders" Margin="0,1,0,4">
+                <TextBlock Text="UPSCALER" FontSize="11" FontWeight="SemiBold" Foreground="#AEB5C8"/>
+                <TextBlock Text="OUTPUT RESOLUTION" FontSize="11" FontWeight="SemiBold" Foreground="#AEB5C8" Margin="154,0,0,0"/>
               </Grid>
               <Grid>
                 <TextBlock x:Name="OutputLabel" Text="Resolution" Style="{StaticResource Hint}"/>
@@ -311,39 +377,153 @@
                           SelectionChanged="QuickOption_Changed"/>
                 <UniformGrid x:Name="Sizes" Width="292" Columns="3" HorizontalAlignment="Right"/>
               </Grid>
-              <Grid Margin="0,5,0,0">
-                <TextBlock x:Name="GenerationLabel" Text="Frame generation" Style="{StaticResource Hint}"/>
+              <Grid x:Name="RadeonRow" Margin="0,5,0,0" Visibility="Collapsed">
+                <TextBlock Text="Upscaling" Style="{StaticResource Hint}"/>
+                <UniformGrid x:Name="RadeonChoices" Width="292" Columns="3" HorizontalAlignment="Right"/>
+              </Grid>
+              <Grid x:Name="QualityRow" Margin="0,8,0,0">
+                <TextBlock Text="Upscaling quality" Style="{StaticResource Hint}"/>
+                <ComboBox x:Name="QualityPick" Style="{StaticResource Picker}" HorizontalAlignment="Right"
+                          Width="292" Height="33" AutomationProperties.Name="Upscaling quality"
+                          SelectionChanged="Quality_Changed"/>
+              </Grid>
+              <Grid x:Name="GeneratorRow" Margin="0,6,0,6" Visibility="Collapsed">
+                <TextBlock Text="Frame generator" Style="{StaticResource Hint}"/>
+                <UniformGrid x:Name="RadeonGenerator" Width="292" HorizontalAlignment="Right"/>
+              </Grid>
+              <Grid x:Name="GenerationHeaders" Margin="0,8,0,3">
+                <TextBlock Text="FRAME GENERATOR" FontSize="11" FontWeight="SemiBold" Foreground="#AEB5C8"/>
+                <TextBlock Text="MULTIPLIER" FontSize="11" FontWeight="SemiBold" Foreground="#AEB5C8" Margin="154,0,0,0"/>
+              </Grid>
+              <Grid>
+                <TextBlock x:Name="GenerationLabel" Text="Multiplier" Style="{StaticResource Hint}"/>
                 <ComboBox x:Name="QuickGeneration" Style="{StaticResource Picker}" HorizontalAlignment="Left"
                           Width="141" Height="33" Visibility="Collapsed" ToolTip="Frame generation" AutomationProperties.Name="Frame generation"
                           SelectionChanged="QuickOption_Changed"/>
                 <UniformGrid x:Name="Frames" Width="292" HorizontalAlignment="Right"/>
               </Grid>
-              <Grid x:Name="RadeonRow" Margin="0,5,0,0" Visibility="Collapsed">
-                <TextBlock Text="Upscaling" Style="{StaticResource Hint}"/>
-                <UniformGrid x:Name="RadeonChoices" Width="292" Columns="3" HorizontalAlignment="Right"/>
+              <Border Height="1" Background="#343747" Margin="0,7"/>
+              <Grid Margin="0,3,0,0" x:Name="OptionsBar" Height="33">
+                <Button x:Name="RtxOptions" Content="RTX options  ›" Click="RtxOptions_Click" HorizontalAlignment="Right"
+                        Background="#303441" Foreground="#F8E7F0" Padding="10,4" MinWidth="118" MinHeight="29"/>
+                <TextBlock x:Name="FilesInfo" Style="{StaticResource Hint}" FontSize="12" Margin="0,0,124,0" TextTrimming="CharacterEllipsis"/>
               </Grid>
-              <Grid x:Name="NrRow" Margin="0,5,0,0" ToolTip="Auto chooses the DLSS 5 model resolution for your preset and GPU. Output resolution stays unchanged.">
-                <TextBlock Text="DLSS 5 scale" Style="{StaticResource Hint}"/>
-                <UniformGrid x:Name="NrSizes" Width="292" HorizontalAlignment="Right"/>
+              <Grid Margin="0,5,0,0" Height="28">
+                <TextBlock FontSize="12" VerticalAlignment="Center" Foreground="#B1B6CA" Text="F9   Performance overlay"/>
+                <TextBlock FontSize="12" VerticalAlignment="Center" HorizontalAlignment="Right" Foreground="#B1B6CA" Text="F10   Game settings"/>
               </Grid>
-              <Border Height="1" Background="#423539" Margin="0,7"/>
-              <Grid x:Name="GeneratorRow" Visibility="Collapsed">
-                <TextBlock Text="FG engine" Style="{StaticResource Hint}"/>
-                <UniformGrid x:Name="RadeonGenerator" Width="292" HorizontalAlignment="Right"/>
+              </StackPanel>
+            </StackPanel>
+          </Border>
+          <Border x:Name="RtxPane" Visibility="Collapsed" Style="{StaticResource Card}">
+            <StackPanel>
+              <Grid>
+                <TextBlock Text="RTX options" FontWeight="SemiBold" VerticalAlignment="Center" FontSize="19"/>
+                <Button Click="RtxOptions_Click" HorizontalAlignment="Right" Content="Resolution &amp; FPS" Background="#472029" Foreground="#F8E7F0"/>
               </Grid>
+              <TextBlock Text="These features require separate runtime files." Foreground="#D7C8CB" Margin="0,10,0,17"/>
               <Grid x:Name="RtxRow">
                 <CheckBox x:Name="Neural" Content="DLSS 5" Click="Features_Click" ToolTip="Neural rendering on supported hardware. Uses the signed DLSS model in the selected runtime folder."/>
                 <CheckBox x:Name="Ray" Content="Ray Reconstruction" Click="Features_Click" HorizontalAlignment="Center" ToolTip="Use the DLSS ray denoiser for reflections and shadows."/>
                 <CheckBox x:Name="Mfg" Content="MFG Unlocker" Click="Features_Click" HorizontalAlignment="Right" ToolTip="Use the optional VODKA MFG plug-in with frame generation. Leave off for native frame generation."/>
               </Grid>
-              <TextBlock x:Name="FilesInfo" Style="{StaticResource Hint}" FontSize="12" Margin="0,6,0,0" TextTrimming="CharacterEllipsis"/>
+
+              <Border Height="1" Background="#303341" Margin="0,16"/>
+              <TextBlock Text="200% doubles each model dimension. Two passes run the model twice. Both can substantially increase GPU and memory use." TextWrapping="Wrap" Foreground="#D7C8CB" FontSize="13"/>
+              <Grid x:Name="NrRow" Margin="0,5,0,0" ToolTip="Auto chooses the DLSS 5 model resolution for your preset and GPU. Output resolution stays unchanged.">
+                <TextBlock Text="DLSS 5 model" Style="{StaticResource Hint}"/>
+                <UniformGrid x:Name="NrSizes" Width="321" HorizontalAlignment="Right"/>
+              </Grid>
+
+              <CheckBox x:Name="RepeatNr" Margin="0,9,0,0" Content="Apply DLSS 5 twice" Click="RepeatNr_Click"
+                        ToolTip="Run a second independent model pass on the first result. Restart the game to change the pass count."/>
+              <TextBlock x:Name="AdvancedHint" TextWrapping="Wrap" Foreground="#FFABA1" FontSize="13" Margin="0,12,0,0"/>
+              <Button Content="Upscaling and frame generation" Click="Page_ClickMore" HorizontalAlignment="Left" Background="#303441" Foreground="#FFD1CD" Margin="0,13,0,0"/>
             </StackPanel>
           </Border>
-          <Border Grid.Column="2" Style="{StaticResource Card}">
+          <Border Grid.Column="2" x:Name="SetupPane" Padding="20,14" Style="{StaticResource Card}">
+            <StackPanel>
+              <Grid Height="37">
+                <StackPanel Orientation="Horizontal">
+                  <RadioButton x:Name="QuickTab" GroupName="LaunchSettings" IsChecked="True" Style="{StaticResource Switch}" Content="Quick settings"/>
+                  <RadioButton x:Name="SetupTab" GroupName="LaunchSettings" Style="{StaticResource Switch}" Content="Setup"/>
+                </StackPanel>
+                <TextBlock x:Name="SetupState" HorizontalAlignment="Right" Foreground="#FF9B91" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" Text="RUNTIME CHECK"/>
+              </Grid>
+              <Border Height="1" Background="#323542" Margin="0,0,0,3"/>
+              <StackPanel Visibility="{Binding IsChecked, ElementName=QuickTab, Converter={StaticResource VisibleIf}}">
+                <Grid x:Name="ConsoleRow" Margin="0,4,0,0" Height="34">
+                  <TextBlock Text="Console profile" Style="{StaticResource Hint}" FontSize="14"/>
+                  <ComboBox x:Name="QuickConsole" Style="{StaticResource Picker}" HorizontalAlignment="Right"
+                            Width="228" Height="33" AutomationProperties.Name="Console profile" SelectionChanged="LaunchPick_Changed"/>
+                </Grid>
+                <Grid x:Name="QuickNrRow" Margin="0,4,0,0" Height="34" ToolTip="Independent of frame generation. 200% uses four times the model pixels. Requires the local DLSS 5 model and an upscaler.">
+                  <TextBlock Text="DLSS 5 model" Style="{StaticResource Hint}" FontSize="14"/>
+                  <ComboBox x:Name="QuickNr" Style="{StaticResource Picker}" HorizontalAlignment="Right"
+                            Width="228" Height="33" AutomationProperties.Name="DLSS 5 model" SelectionChanged="LaunchPick_Changed"/>
+                </Grid>
+                <Grid x:Name="QuickPassRow" Margin="0,4,0,0" Height="34" ToolTip="Two passes use separate model histories. The first output feeds the second. Higher GPU and VRAM cost. Restart to apply.">
+                  <TextBlock Text="DLSS 5 passes" Style="{StaticResource Hint}" FontSize="14"/>
+                  <ComboBox x:Name="QuickPass" Style="{StaticResource Picker}" HorizontalAlignment="Right"
+                            Width="228" Height="33" AutomationProperties.Name="DLSS 5 passes" SelectionChanged="LaunchPick_Changed"/>
+                </Grid>
+                <Grid x:Name="QuickCapRow" Margin="0,4,0,0" Height="34" ToolTip="Set the game's frame rate limit.">
+                  <TextBlock Text="FPS cap" Style="{StaticResource Hint}" FontSize="14"/>
+                  <ComboBox x:Name="QuickCap" Style="{StaticResource Picker}" HorizontalAlignment="Right"
+                            Width="228" Height="33" AutomationProperties.Name="FPS cap" SelectionChanged="LaunchPick_Changed"/>
+                </Grid>
+                <Grid x:Name="QuickNoiseRow" Margin="0,4,0,0" Height="34" ToolTip="Balanced keeps fine detail. Strong filters more grain. Original restores the previous filter.">
+                  <TextBlock Text="Noise reduction" Style="{StaticResource Hint}" FontSize="14"/>
+                  <ComboBox x:Name="QuickNoise" Style="{StaticResource Picker}" HorizontalAlignment="Right"
+                            Width="228" Height="33" AutomationProperties.Name="Noise reduction" SelectionChanged="LaunchPick_Changed"/>
+                </Grid>
+                <Grid x:Name="QuickVrsRow" Margin="0,4,0,0" Height="34" ToolTip="Auto follows FPS priority. On requests variable rate shading for selected surfaces. Off keeps full rate.">
+                  <TextBlock Text="VRS" Style="{StaticResource Hint}" FontSize="14"/>
+                  <ComboBox x:Name="QuickVrs" Style="{StaticResource Picker}" HorizontalAlignment="Right"
+                            Width="228" Height="33" AutomationProperties.Name="VRS" SelectionChanged="LaunchPick_Changed"/>
+                </Grid>
+                <Grid Margin="0,9,0,0">
+                  <CheckBox x:Name="QuickVsync" Content="VSync" Click="QuickVsync_Click"/>
+                  <CheckBox x:Name="QuickHud" HorizontalAlignment="Right" Content="F9 overlay on start" Click="QuickHud_Click"/>
+                </Grid>
+              </StackPanel>
+              <StackPanel Visibility="{Binding IsChecked, ElementName=SetupTab, Converter={StaticResource VisibleIf}}">
+              <Grid Margin="0,7,0,0">
+                <StackPanel Width="216" HorizontalAlignment="Left">
+                  <TextBlock Text="Graphics runtimes" FontWeight="SemiBold" FontSize="14"/>
+                  <TextBlock x:Name="PackageSummary" Foreground="#B1B6CA" TextTrimming="CharacterEllipsis" FontSize="12" Margin="0,4,0,0"/>
+                </StackPanel>
+                <Button x:Name="GetPackages" Content="Install missing" Click="GetPackages_Click" HorizontalAlignment="Right"
+                        VerticalAlignment="Center" Background="#B42032" Foreground="White" Width="130" Padding="7,6"/>
+              </Grid>
+              <Border Height="1" Background="#303341" Margin="0,7"/>
+              <Grid>
+                <TextBlock Text="Reflections" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"/>
+                <UniformGrid x:Name="Reflections" HorizontalAlignment="Right" Width="246" Columns="3"/>
+              </Grid>
+              <TextBlock x:Name="ReflectionHelp" FontSize="12" Foreground="#B1B6CA" TextWrapping="Wrap" Margin="0,5,0,0" Height="32"/>
+              <Grid Margin="0,5,0,0">
+                <StackPanel Width="215" HorizontalAlignment="Left">
+                  <TextBlock x:Name="LatencyLabel" FontWeight="SemiBold" FontSize="14" Text="Input latency"/>
+                  <TextBlock x:Name="LatencyInfo" FontSize="12" Foreground="#B1B6CA" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+                <Button x:Name="Response" Content="Reduce latency" Click="Response_Click" HorizontalAlignment="Right"
+                        VerticalAlignment="Center" Width="130" Background="#303441" Foreground="#F8E7F0" Padding="7,6"/>
+              </Grid>
+              <Border Height="1" Background="#303341" Margin="0,7"/>
+              <Grid>
+                <TextBlock Text="Shader prep" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                <UniformGrid x:Name="PrepChoices" HorizontalAlignment="Right" Width="246" Columns="3"/>
+              </Grid>
+              <TextBlock x:Name="PrepHelp" Margin="0,6,0,0" FontSize="12" Foreground="#B1B6CA" TextTrimming="CharacterEllipsis"/>
+              </StackPanel>
+            </StackPanel>
+          </Border>
+          <Border Grid.Column="2" x:Name="LibraryPane" Visibility="Collapsed" Style="{StaticResource Card}">
             <StackPanel>
               <Grid>
                 <TextBlock Text="Save games" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                <Button HorizontalAlignment="Right" Content="Choose source" Foreground="#FF9890" Padding="9,3" MinHeight="27" Background="#2D1A1E" Click="Source_Click"/>
+                <Button HorizontalAlignment="Right" Content="Choose source" Foreground="#FF9AAA" Padding="9,3" MinHeight="27" Background="#242736" Click="Source_Click"/>
               </Grid>
               <Grid Margin="0,13,0,0">
                 <TextBlock FontWeight="SemiBold" Text="VODKA" Foreground="#E2DADC"/>
@@ -355,21 +535,16 @@
               </Grid>
               <Grid Margin="0,15,0,0">
                 <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="10"/><ColumnDefinition Width="115"/></Grid.ColumnDefinitions>
-                <Button x:Name="Transfer" Content="Import from VODKA" Background="#48151B" Foreground="#FF6965" Click="Transfer_Click"/>
+                <Button x:Name="Transfer" Content="Import from VODKA" Background="#43212E" Foreground="#FF6B83" Click="Transfer_Click"/>
                 <Button x:Name="Undo" Content="Restore" Grid.Column="2" Click="Undo_Click" ToolTip="Restore the latest BLACK-TEA backup"/>
               </Grid>
-              <Border Height="1" Background="#423539" Margin="0,15,0,13"/>
+              <Border Height="1" Background="#343747" Margin="0,15,0,13"/>
               <Grid>
-                <TextBlock Text="Shaders &amp; materials" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                <Button x:Name="CachePath" HorizontalAlignment="Right" Content="Select cache" Click="Cache_Click" Foreground="#FF9890" Padding="9,3" MinHeight="27" Background="#2D1A1E"/>
+                <TextBlock Text="Shader cache" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                <Button x:Name="CachePath" HorizontalAlignment="Right" Content="Select cache" Click="Cache_Click" Foreground="#FF9AAA" Padding="9,3" MinHeight="27" Background="#242736"/>
               </Grid>
               <Grid Margin="0,13,0,0">
                 <CheckBox x:Name="Reuse" Content="Reuse VODKA / LARP" Click="Features_Click"/>
-                <CheckBox x:Name="FullPrep" Content="Full prep" HorizontalAlignment="Right" Click="Features_Click" ToolTip="Prepare all supported pipelines offline. Takes longer. Leave off to prioritize previously drawn scenes."/>
-              </Grid>
-              <Grid Margin="0,10,0,0" ToolTip="Targeted protects known NVIDIA materials. Full disables binding promotion globally and can require a long cache rebuild. Off restores the previous behavior.">
-                <TextBlock Text="Material fix" Style="{StaticResource Hint}"/>
-                <UniformGrid x:Name="Fixes" Width="249" HorizontalAlignment="Right"/>
               </Grid>
               <DockPanel Margin="0,6,0,0">
                 <Button DockPanel.Dock="Right" x:Name="Cleanup" Content="Review cache" Click="Cleanup_Click" Background="#30232A" Foreground="#FFD2CA" Padding="9,3" MinHeight="26" ToolTip="Review old BLACK-TEA and VODKA shaders and pipeline blobs"/>
@@ -395,8 +570,8 @@
                 <TextBlock Text="RCAS sharpening" Style="{StaticResource Hint}"/>
                 <UniformGrid x:Name="Sharpness" Width="292" HorizontalAlignment="Right"/>
               </Grid>
-              <Border Height="1" Background="#423539" Margin="0,17,0,1"/>
-              <TextBlock x:Name="RenderSummary" FontWeight="SemiBold" Foreground="#FF9890" Margin="0,11,0,0"/>
+              <Border Height="1" Background="#343747" Margin="0,17,0,1"/>
+              <TextBlock x:Name="RenderSummary" FontWeight="SemiBold" Foreground="#FF9AAA" Margin="0,11,0,0"/>
               <TextBlock Style="{StaticResource Note}" Text="The cap applies before frame generation. Lowering texture detail frees video memory but can soften close-up textures." Margin="0,12,0,0"/>
             </StackPanel>
           </Border>
@@ -419,10 +594,10 @@
               <TextBlock Text="Compatibility" Style="{StaticResource Title}"/>
               <UniformGrid x:Name="Schedules" Columns="2" Margin="-2,13,-2,0"/>
               <TextBlock x:Name="ScheduleHint" Style="{StaticResource Note}" Height="57" Margin="0,10,0,0"/>
-              <Border Height="1" Background="#423539" Margin="0,17,0,1"/>
+              <Border Height="1" Background="#343747" Margin="0,17,0,1"/>
               <CheckBox x:Name="Dred" Content="GPU crash diagnostics" ToolTip="Collect Direct3D 12 breadcrumbs and page fault data on supported devices." Click="Features_Click" Margin="0,17,0,0"/>
               <TextBlock Style="{StaticResource Note}" Text="Hardware DRED can help identify where a GPU hang occurred. It may add overhead." Margin="0,7,0,0"/>
-              <TextBlock x:Name="QueueSummary" FontSize="13" Foreground="#FF6965" Margin="0,16,0,0"/>
+              <TextBlock x:Name="QueueSummary" FontSize="13" Foreground="#FF6B83" Margin="0,16,0,0"/>
             </StackPanel>
           </Border>
           <Border Grid.Column="2" Style="{StaticResource Card}">
@@ -431,7 +606,7 @@
               <TextBlock Style="{StaticResource Note}" Text="Use after a GPU hang or a persistent black screen. This switches to a single queue and enables crash details." Margin="0,12,0,0"/>
               <TextBlock Style="{StaticResource Note}" Text="Balanced • up to 1440p • 40 base FPS • −1 mip" Margin="0,12,0,0"/>
               <TextBlock Style="{StaticResource Note}" Text="Turns off frame generation, MFG, DLSS 5, Ray Reconstruction and Boost. Uses DLSS when available." Margin="0,12,0,0"/>
-              <Button x:Name="Safe" Content="Apply recovery preset" Background="#48151B" Foreground="#FF6965" Click="Safe_Click" Margin="0,16,0,0"/>
+              <Button x:Name="Safe" Content="Apply recovery preset" Background="#43212E" Foreground="#FF6B83" Click="Safe_Click" Margin="0,16,0,0"/>
               <TextBlock Style="{StaticResource Note}" Text="Your saves and existing shader cache stay intact." Margin="0,12,0,0"/>
             </StackPanel>
           </Border>
@@ -439,6 +614,8 @@
         <Grid Grid.Row="3" x:Name="ReviewView" Visibility="Collapsed">
           <Grid.ColumnDefinitions><ColumnDefinition Width="486"/><ColumnDefinition Width="16"/><ColumnDefinition/></Grid.ColumnDefinitions>
           <Border Grid.Column="0" Style="{StaticResource Card}">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <ScrollViewer.Resources><Style TargetType="ScrollBar" BasedOn="{StaticResource StudioBar}"/></ScrollViewer.Resources>
             <StackPanel>
               <TextBlock Text="Session report" Style="{StaticResource Title}"/>
 
@@ -450,26 +627,33 @@
               </UniformGrid>
               <Border Height="84" Background="#101012" CornerRadius="7" Margin="0,10,0,0">
                 <Grid Margin="10,8">
-                  <Path Stroke="#2D292C" Data="M0 16 H424 M0 33 H424 M0 50 H424"/>
-                  <Polyline x:Name="Trace" Stroke="#FF6965" StrokeThickness="1.7" StrokeLineJoin="Round"/>
+                  <Path Stroke="#292D3B" Data="M0 16 H424 M0 33 H424 M0 50 H424"/>
+                  <Polyline x:Name="Trace" Stroke="#FF6B83" StrokeThickness="1.7" StrokeLineJoin="Round"/>
                   <TextBlock x:Name="EmptyGraph" Text="Waiting for three busy intervals" Style="{StaticResource Note}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                 </Grid>
               </Border>
-              <TextBlock x:Name="ReviewCounters" TextWrapping="Wrap" Foreground="#FF6965" FontSize="12" Margin="0,8,0,0" ToolTip="Median preparation time, hitches with at least 8 ms in list submission and highest sampled VRAM usage."/>
+              <TextBlock x:Name="ReviewCounters" TextWrapping="Wrap" Foreground="#FF6B83" FontSize="12" Margin="0,8,0,0" ToolTip="Median preparation time, hitches with at least 8 ms in list submission and highest sampled VRAM usage."/>
               <TextBlock x:Name="ReviewDetail" Style="{StaticResource Note}" Margin="0,4,0,0"/>
 
             </StackPanel>
+            </ScrollViewer>
           </Border>
           <Border Grid.Column="2" Style="{StaticResource Card}">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <ScrollViewer.Resources><Style TargetType="ScrollBar" BasedOn="{StaticResource StudioBar}"/></ScrollViewer.Resources>
             <StackPanel>
               <TextBlock Text="Tools" Style="{StaticResource Title}"/>
-              <Button x:Name="Latest" Content="Read latest session" Click="Latest_Click" Margin="0,10,0,0" Padding="12,9" HorizontalContentAlignment="Left"/>
-              <Button x:Name="LoadReview" Content="Inspect a log file" Click="LoadReview_Click" Margin="0,10,0,0" Padding="12,9" HorizontalContentAlignment="Left"/>
-              <Button x:Name="Verify" Content="Verify runtime files" Click="Verify_Click" Margin="0,10,0,0" Padding="12,9" HorizontalContentAlignment="Left"/>
-              <Button x:Name="OpenData" Content="Open BLACK-TEA data folder" Click="OpenData_Click" Margin="0,10,0,0" Padding="12,9" HorizontalContentAlignment="Left"/>
-              <CheckBox x:Name="TraceNext" Content="GPU pass timing on next Play" Margin="0,16,0,0" ToolTip="Profile individual render passes and shaders for one session. Recorded locally."/>
-              <TextBlock Style="{StaticResource Note}" Text="Tracing can affect FPS. Trace runs are excluded from comparisons. GPU load includes other apps." Margin="0,8,0,0"/>
+              <Button x:Name="CrashLogs" Content="Open GPU report folder" Click="Logs_Click" Visibility="Collapsed" Margin="0,10,0,0" Padding="12,9" HorizontalContentAlignment="Left" ToolTip="Look for the matching .gpu-crash.txt. Reports stay on this PC."/>
+              <UniformGrid Columns="2" Margin="-4,4,-4,0">
+              <Button x:Name="Latest" Content="Latest session" Click="Latest_Click" Margin="4,4" Padding="8,7"/>
+              <Button x:Name="LoadReview" Content="Open log" Click="LoadReview_Click" Margin="4,4" Padding="8,7"/>
+              <Button x:Name="Verify" Content="Verify runtimes" Click="Verify_Click" Margin="4,4" Padding="8,7"/>
+              <Button x:Name="OpenData" Content="Data folder" Click="OpenData_Click" Margin="4,4" Padding="8,7"/>
+              </UniformGrid>
+              <CheckBox x:Name="TraceNext" Content="GPU pass timing on next Play" Margin="0,8,0,0" ToolTip="Profile individual render passes and shaders for one session. Recorded locally."/>
+              <TextBlock Style="{StaticResource Note}" Text="Traced runs are excluded from FPS comparisons." Margin="0,4,0,0"/>
             </StackPanel>
+            </ScrollViewer>
           </Border>
         </Grid>
         <Grid x:Name="PresetPanel" Grid.Row="1" Grid.RowSpan="3" Visibility="Collapsed">
@@ -480,16 +664,16 @@
           <Border CornerRadius="14" Padding="22,13">
             <Border.Background>
               <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.5">
-                <GradientStop Color="#48151B" Offset="0"/><GradientStop Color="#2D1A1E" Offset="1"/>
+                <GradientStop Color="#43212E" Offset="0"/><GradientStop Color="#242736" Offset="1"/>
               </LinearGradientBrush>
             </Border.Background>
             <Grid>
               <StackPanel VerticalAlignment="Center">
-                <TextBlock Text="A U T O   T U N E" Foreground="#FF6965" FontSize="11" FontWeight="Bold"/>
+                <TextBlock Text="A U T O   T U N E" Foreground="#FF6B83" FontSize="11" FontWeight="Bold"/>
                 <TextBlock x:Name="Suggested" FontSize="24" FontWeight="SemiBold" Margin="0,3"/>
                 <TextBlock x:Name="Why" Foreground="#E2DADC" FontSize="13" MaxWidth="635" HorizontalAlignment="Left" TextTrimming="CharacterEllipsis"/>
               </StackPanel>
-              <Button Content="Use recommendation" HorizontalAlignment="Right" VerticalAlignment="Center" Padding="17,10" Foreground="#FF9890" Background="#48151B" Click="Suggest_Click"/>
+              <Button Content="Use recommendation" HorizontalAlignment="Right" VerticalAlignment="Center" Padding="17,10" Foreground="#FF9AAA" Background="#43212E" Click="Suggest_Click"/>
             </Grid>
           </Border>
           <UniformGrid x:Name="PcCards" Grid.Row="2" Columns="5" Margin="-5,0"/>
@@ -500,9 +684,9 @@
                 <TextBlock x:Name="PlanTitle" Style="{StaticResource Title}"/>
                 <TextBlock x:Name="PlanDetails" Margin="0,12,0,0" LineHeight="24" TextWrapping="Wrap" Foreground="#FAF7F6"/>
                 <CheckBox x:Name="NativeAA" Content="Native DLAA   ·   Full render resolution" Visibility="Collapsed" Click="NativeAA_Click" Margin="0,9,0,0" ToolTip="Optional. Higher GPU cost than Ultra Quality. Disables extra sharpening."/>
-                <TextBlock x:Name="PlanCaution" Margin="0,12,0,0" Style="{StaticResource Note}" Foreground="#FF6965"/>
+                <TextBlock x:Name="PlanCaution" Margin="0,12,0,0" Style="{StaticResource Note}" Foreground="#FF6B83"/>
               </StackPanel>
-              <Border Grid.Column="1" Background="#423539"/>
+              <Border Grid.Column="1" Background="#343747"/>
               <StackPanel Grid.Column="2" Margin="22,0,0,0">
                 <TextBlock Text="Before you apply" Style="{StaticResource Title}"/>
                 <TextBlock Text="Starts with frame generation, DLSS 5, MFG and Ray Reconstruction off. Resets custom memory limits and model overrides. Your explicit console choice stays in place." Style="{StaticResource Note}" Margin="0,9,0,0"/>
@@ -514,11 +698,11 @@
         </Grid>
         <Grid x:Name="Studio" Grid.Row="1" Grid.RowSpan="3" Visibility="Collapsed">
           <Grid.RowDefinitions><RowDefinition Height="64"/><RowDefinition/></Grid.RowDefinitions>
-          <Border Background="#2D1A1E" CornerRadius="10">
+          <Border Background="#242736" CornerRadius="10">
             <Grid Margin="17,0">
-              <TextBlock x:Name="SectionHint" Width="570" HorizontalAlignment="Left" Foreground="#FF9890" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="14"/>
+              <TextBlock x:Name="SectionHint" Width="570" HorizontalAlignment="Left" Foreground="#FF9AAA" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="14"/>
               <TextBox x:Name="Filter" TextChanged="Filter_Changed" Width="232" Height="35" HorizontalAlignment="Right" VerticalAlignment="Center" ToolTip="Filter this section"/>
-              <TextBlock x:Name="SearchHint" IsHitTestVisible="False" Text="Search this section" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,90,0" Foreground="#C2B7BA"/>
+              <TextBlock x:Name="SearchHint" IsHitTestVisible="False" Text="Search this section" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,90,0" Foreground="#B9BFD0"/>
             </Grid>
           </Border>
           <ScrollViewer x:Name="StudioScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,12,0,0">
@@ -529,15 +713,17 @@
         <Grid Grid.Row="5" x:Name="Paths">
           <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
             <Button Content="Game folder" Click="Game_Click" Margin="0,0,8,0"/>
-            <Button x:Name="RuntimePath" Content="Runtime folder" Click="Runtime_Click" Background="#2D292C"/>
+            <Button x:Name="RuntimePath" Content="Use local runtimes" Click="Runtime_Click" Background="#292D3B" Margin="0,0,8,0"/>
+            <Button x:Name="LibraryLink" Click="Library_Click" Content="Saves &amp; cache" Foreground="#FFB3AE" Background="#381D24"/>
           </StackPanel>
           <Button x:Name="StudioPlay" VerticalAlignment="Center" Content="Play game" Background="#D6212E" Foreground="#FFFFFF" HorizontalAlignment="Right" Click="Play_Click" Visibility="Collapsed" Padding="23,7"/>
-          <TextBlock x:Name="GamePath" VerticalAlignment="Center" HorizontalAlignment="Right" MaxWidth="608" TextTrimming="CharacterEllipsis" FontSize="13"/>
-          <Border Background="#2D292C" Height="1" VerticalAlignment="Bottom"/>
+          <TextBlock x:Name="GamePath" VerticalAlignment="Center" HorizontalAlignment="Right" MaxWidth="453" TextTrimming="CharacterEllipsis" FontSize="13"/>
+          <Border Background="#292D3B" Height="1" VerticalAlignment="Bottom"/>
         </Grid>
         <Grid Grid.Row="6">
           <Button Content="Logs" HorizontalAlignment="Left" Background="Transparent" Foreground="#E2DADC" Padding="2,4" Click="Logs_Click"/>
-          <Button x:Name="Compare" Content="Performance report" HorizontalAlignment="Left" Background="Transparent" Margin="64,0,0,0" Foreground="#FF6965" Padding="2,4" Click="Compare_Click"/>
+          <Button x:Name="Compare" Content="Performance report" HorizontalAlignment="Left" Background="Transparent" Margin="64,0,0,0" Foreground="#FF6B83" Padding="2,4" Click="Compare_Click"/>
+          <Button x:Name="CancelPackages" Content="Cancel download" Background="#491921" Click="CancelPackages_Click" Visibility="Collapsed" Margin="202,0,0,0" HorizontalAlignment="Left"/>
           <TextBlock x:Name="Status" Style="{StaticResource Hint}" MaxWidth="665" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" FontSize="13" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
         </Grid>
       </Grid>

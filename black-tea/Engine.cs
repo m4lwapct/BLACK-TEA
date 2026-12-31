@@ -50,7 +50,7 @@ partial record Preferences(string Game, string Runtime, string Source, int Mode,
     public static readonly string[] FocusNames = ["FPS", "Balanced", "Graphics", "ULTRA", "GIVE ME BEST"];
     public int FocusRevision {get;init;}
     internal int FocusIndex => RenderFocus switch {3 when FocusRevision==0=>2, >=0 and <=4=>RenderFocus,_=>1};
-    internal Preferences Focus(int index) => SetOption("console","") with {RenderFocus=index,FocusRevision=1};
+    internal Preferences Focus(int index) => this with {RenderFocus=index,FocusRevision=1};
     internal bool Ultra => FocusIndex==3;
     internal bool Best => FocusIndex==4;
     [System.Text.Json.Serialization.JsonIgnore]
@@ -70,14 +70,15 @@ partial record Preferences(string Game, string Runtime, string Source, int Mode,
         RenderFocus=1, Schedule=2, Materials=0, Dred=true, Mfg=false, FG=1, Neural=false, Ray=false,
         Mode=0, Size=Math.Min(Size,1), Detail=2, Boost=false, Cap=1, Sharpen=1
     };
+    internal string PrepareMode=>FullPrep?"full":Pick("prepareMode","fast")=="balanced"?"balanced":"fast";
     public int NrScale { get; init; }
     public static readonly string[] FixNames = ["Targeted","Full","Off"];
-    public static readonly string[] NrNames = ["Auto","50%","75%","100%","25%"];
+    public static readonly string[] NrNames = ["Auto","50%","75%","100%","25%","200%"];
     // Adjust only the neural pass. The display and DLSS SR scale stay independent.
     public int ModelPercent(Gpu gpu)
     {
         if(Overrides.GetValueOrDefault("neural_rendering_scale")=="default")return 100;
-        if(NrScale!=0) return NrScale switch {1=>50,2=>75,4=>25,_=>100};
+        if(NrScale!=0) return NrScale switch {1=>50,2=>75,4=>25,5=>200,_=>100};
         if(Mode==2)return 100;
         if(Mode==1 || gpu.MiB is >0 and <10000 || Resolution.StartsWith("3840")) return 50;
         if(Mode==3 || Size==0 || gpu.MiB>=16000) return 75;
@@ -115,7 +116,19 @@ partial record Preferences(string Game, string Runtime, string Source, int Mode,
         var p=this with {Mfg=false};
         return p with {FG=Math.Clamp(FG,1,p.MaxFG(gpu))};
     }
-    public string Model(Gpu gpu) => Ultra?"series-x":"series-s";
+    // The executable has two hardware contracts. Pro is a PC graphics
+    // preset on the X contract and must never reach clap as a third model.
+    internal const string ProPreset = "PS5 PRO+RT";
+    internal static readonly string[] ConsoleChoices = ["Auto", "Series S", "Series X", ProPreset];
+    internal string ConsoleChoice => Pick("console") switch {
+        "PS5 Pro" => ProPreset, "Series S" or "Series X" or ProPreset => Pick("console"), _ => "Auto"
+    };
+    internal bool Pro => ConsoleChoice==ProPreset;
+    public string Model(Gpu gpu) => ConsoleChoice switch {
+        "Series S" => "series-s", "Series X" or ProPreset => "series-x",
+        _ => Ultra?"series-x":"series-s"
+    };
+    internal int MaterialAf => Schedule==2 ? 0 : Pro ? 16 : Ultra ? 8 : FocusIndex==2 ? 4 : 0;
     // RC10 stored Off. Keep the scene available to GI and shadow queries.
     internal bool ReducedRt => Pick("sceneRt") is "Reduced" or "Off";
     internal bool UseRayReconstruction => Ray && !ReducedRt;
@@ -183,7 +196,7 @@ partial record Preferences(string Game, string Runtime, string Source, int Mode,
                 if(!json.Contains("\"Share\"")) p=p with { Mfg=found.Mfg, Neural=found.Neural };
                 return p with { Schedule=p.Schedule==2?2:0, RenderFocus=p.FocusIndex, Cap=p.Cap is >=0 and <4?p.Cap:0,
                     Detail=p.Detail is >=0 and <4?p.Detail:0, Sharpen=p.Sharpen is >=0 and <4?p.Sharpen:0,
-                    Materials=p.Materials is >=0 and <3?p.Materials:0, NrScale=p.NrScale is >=0 and <5?p.NrScale:0,
+                    Materials=p.Materials is >=0 and <3?p.Materials:0, NrScale=p.NrScale is >=0 and <6?p.NrScale:0,
                     FG=Math.Clamp(p.FG,1,p.MaxFG(gpu)), Source=Directory.Exists(p.Source)?p.Source:source,
                     Runtime=Directory.Exists(p.Runtime)?p.Runtime:runtime,
                     Cache=IsCache(p.Cache)?p.Cache:FindCache(p.Runtime,cache) };
@@ -206,7 +219,7 @@ record RuntimeFiles(string Dlss,string Streamline,string? Mfg,Dictionary<string,
 
 static class Engine
 {
-    internal const string ReleaseVersion="0.8.1";
+    internal const string ReleaseVersion="0.8.5";
     public static string Bin => AppContext.BaseDirectory;
     public static string Core => Path.Combine(Bin,"black-tea-core.exe");
     public static bool Running => new[]{"vodka","black-tea-core","larp"}.Any(n =>
@@ -232,7 +245,7 @@ static class Engine
     {
         if (!File.Exists(file)) return false;
         using var input=File.OpenRead(file);
-        return Convert.ToHexString(SHA256.HashData(input))==hash;
+        return Convert.ToHexString(SHA256.HashData(input)).Equals(hash,StringComparison.OrdinalIgnoreCase);
     }
     public const string NrFile=@"dlss\nvngx_dlssnr.dll";
     public const string RrFile=@"dlss\nvngx_dlssd.dll";
@@ -257,6 +270,16 @@ static class Engine
         [RrFile]="B49435AE346F227FEAFE7BBE937D88277EA0EE7323975EC06488F377FDB46CEE",
         [MfgFile]="9E2173A119684B0352F3390CD762905239FFCC23AD52B1011949700C5D1E8FA7"
     };
+    internal static string? RuntimeRoot(string path) {
+        string full=Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        foreach(string? root in new[]{full,Path.GetDirectoryName(full)}) {
+            if(root==null)continue;
+            if(Required.Keys.Concat(Optional.Keys).Any(key=>key.Contains('\\') &&
+                (root==full || string.Equals(Path.GetFileName(full),key.Split('\\')[0],StringComparison.OrdinalIgnoreCase)) &&
+                File.Exists(Path.Combine(root,key))))return root;
+        }
+        return null;
+    }
     static IEnumerable<string> Locations(string root) =>
         new[]{root,Bin}.Where(r=>!string.IsNullOrWhiteSpace(r) && Path.IsPathFullyQualified(r))
             .Distinct(StringComparer.OrdinalIgnoreCase);
@@ -299,10 +322,41 @@ static class Engine
 
     internal static string Replacements(Gpu gpu)=>Path.Combine(Bin,gpu.IsAmd?"shader-radeon":"shader-replace");
 
+    internal static bool Accept(string path,string relative,string hash) =>
+        Valid(path,hash) || (File.Exists(path) && RuntimeTrust.Compatible(path,relative));
+
+    static bool SetReady(string root,string[] files)
+    {
+        string? groupVersion=null;
+        foreach(string rel in files) {
+            var path=Path.Combine(root,rel);
+            if(!Accept(path,rel,Required.TryGetValue(rel,out var hash)?hash:Optional[rel]))return false;
+            if(rel.StartsWith(@"streamline\sl.")) {
+                string v=FileVersionInfo.GetVersionInfo(path).FileVersion??"";
+                groupVersion??=v;
+                if(v!=groupVersion)return false;
+            }
+        }
+        return true;
+    }
+
+    internal static bool PackageReady(string root,string id,RuntimePackages.Package package)
+    {
+        var files=package.Files.Where(e=>e.Name.EndsWith(".dll",StringComparison.OrdinalIgnoreCase))
+            .Select(e=>Path.Combine(package.Folder,e.Name.Replace('/','\\'))).ToArray();
+        foreach(var dir in Locations(root)) {
+            if(id=="D3D12" && File.Exists(Path.Combine(Bin,files[0])))return Valid(Path.Combine(Bin,files[0]),Required[files[0]]);
+            if(id=="DLSSLATEWARP"){
+                if(Accept(Path.Combine(dir,files[0]),files[0],package.Files[0].Hash))return true;
+            } else if(SetReady(dir,files))return true;
+        }
+        return false;
+    }
+
     internal static bool FsrReady(string root)
     {
         var files=Optional.Where(k=>k.Key.StartsWith(@"fsr\")).ToArray();
-        try { return files.Length==3 && Locations(root).Any(dir=>files.All(k=>Valid(Path.Combine(dir,k.Key),k.Value))); }
+        try { return files.Length==3 && Locations(root).Any(dir=>files.All(k=>Accept(Path.Combine(dir,k.Key),k.Key,k.Value))); }
         catch(Exception e) when(e is IOException or UnauthorizedAccessException){return false;}
     }
     public static bool Installed(string root,string relative) => Locations(root).Any(r=>File.Exists(Path.Combine(r,relative)));
@@ -329,11 +383,11 @@ static class Engine
         {
             var files=names.ToArray();
             foreach(string root in roots)
-                if(files.All(f=>Valid(Path.Combine(root,f), Required.TryGetValue(f,out var hash)?hash:Optional[f])))
+                if(SetReady(root,files))
                     return Path.Combine(root,subfolder);
             if(subfolder is "fsr" or "xess")
                 throw new IOException($"Install {subfolder.ToUpperInvariant()} in System & logs or select game TAAU with frame generation off. All matching runtime files must be in one folder.");
-            throw new IOException("Missing or incompatible graphics files. Select a VODKA 0.7.5 runtime folder or install matching files locally.\n\n"+string.Join("\n",files));
+            throw new IOException("Missing or incompatible graphics files. Use Install missing on the Play page or choose an existing runtime folder.\n\n"+string.Join("\n",files));
         }
         var dlssFiles=new List<string>{@"dlss\nvngx_dlss.dll"};
         if(p.Neural && !shaders) dlssFiles.Add(NrFile);
@@ -345,13 +399,13 @@ static class Engine
         {
             // Separate installations may have different optional file sets.
             var choices=roots.Select(r=>Path.Combine(r,"dlss")).OrderByDescending(r=>File.Exists(Path.Combine(r,Path.GetFileName(NrFile))));
-            dlss=choices.FirstOrDefault(r=>dlssFiles.All(f=>Valid(Path.Combine(r,Path.GetFileName(f)),
+            dlss=choices.FirstOrDefault(r=>dlssFiles.All(f=>Accept(Path.Combine(r,Path.GetFileName(f)),f,
                 Required.TryGetValue(f,out var hash)?hash:Optional[f])) && new[]{NrFile,RrFile}.All(f=>{
                     var full=Path.Combine(r,Path.GetFileName(f));
-                    return !File.Exists(full)||Valid(full,Optional[f]);
+                    return !File.Exists(full)||Accept(full,f,Optional[f]);
                 })) ?? "";
             if(dlss=="" && RequiresDlss(p,shaders))
-                throw new IOException("DLSS files are missing or incompatible. Choose a matching runtime folder or use a PC preset with game upscaling.");
+                throw new IOException("DLSS needs compatible models in the same folder. Install the selected packages under System & logs. DLSS 5 requires a separately supplied nvngx_dlssnr.dll.");
         }
         var extras=new Dictionary<string,string>();
         if(!shaders)
@@ -380,6 +434,12 @@ static class Engine
             catch(IOException) when(!frameGen) { /* allow the native Reflex backend */ }
         }
         string? mfg=null;
+        if(!shaders && gpu.IsRtx && p.Overrides.GetValueOrDefault("frame_warp")=="on"){
+            const string relWarp=@"dlss\nvngx_latewarp.dll";
+            var found=Locations(p.Runtime).FirstOrDefault(dir=>Accept(Path.Combine(dir,relWarp),relWarp,
+                RuntimePackages.Catalog["DLSSLATEWARP"].Files[0].Hash));
+            if(found!=null)extras["LARP_LATEWARP_PATH"]=Path.Combine(found,"dlss");
+        }
         if(frameGen && p.UnlockerSelected && gpu.IsRtx)
         {
             mfg=VerifiedMfg(p);
@@ -391,7 +451,7 @@ static class Engine
         var dest=Path.Combine(Bin,rel);
         if (!Valid(dest,Required[rel]))
         {
-            if(File.Exists(dest)) throw new IOException("The local D3D12 runtime does not match this build. Extract a clean copy.");
+            if(File.Exists(dest)) throw new IOException("Use Install missing to repair Direct3D 12.");
             var src=Path.Combine(Resolve("D3D12",[rel]),"D3D12Core.dll");
             Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
             var temp = dest + ".part-" + Guid.NewGuid().ToString("N");
@@ -411,7 +471,7 @@ static class Engine
         p=p.ForDevice(gpu);
         var info = new ProcessStartInfo(p.Pick("larpExe",Core)) { WorkingDirectory=Bin, UseShellExecute=false, CreateNoWindow=true,
             RedirectStandardError=true,RedirectStandardOutput=true,StandardErrorEncoding=Encoding.UTF8,StandardOutputEncoding=Encoding.UTF8 };
-        string[] args = shaders ? ["prepare-shaders",p.Game,"--prepare-mode",p.FullPrep?"full":p.Pick("prepareMode","balanced")]
+        string[] args = shaders ? ["prepare-shaders",p.Game,"--prepare-mode",p.PrepareMode]
             : ["run",p.Exe,"--execute","--console",p.Model(gpu)];
         foreach (var arg in args) info.ArgumentList.Add(arg);
         var env=info.Environment;
@@ -444,7 +504,7 @@ static class Engine
             if(p.Overlay)env["LARP_PERF_OVERLAY"]=p.Pick("hudMode") switch {"FPS only"=>"fps","Timing"=>"mini",_=>"1"};
             if(p.Pick("hudCorner") is "Top right" or "Bottom left" or "Bottom right")env["BLACK_TEA_HUD_CORNER"]=p.Pick("hudCorner");
         }
-        if(p.Dred && !shaders) env["LARP_D3D12_DRED"]="hw";
+        if(p.Dred && !shaders) env["LARP_D3D12_DRED"]=gpu.IsAmd?"1":"hw";
         env["LARP_RT"]="hardware";
         if(p.ReducedRt)env["BLACK_TEA_RT_DISTANT_LIGHTS"]="off";
         if(p.EdgeControl(gpu) && !shaders)env["BLACK_TEA_FSR_EDGES"]="1";
@@ -476,6 +536,11 @@ static class Engine
         env["BLACK_TEA_FG"]=!shaders && p.FG>1?"1":"0";
         if(p.Mode!=2 && p.Schedule!=2)
         {
+            if(!shaders && (gpu.IsRtx || gpu.NativeRadeon) && gpu.MiB>=6000 &&
+                p.Pick("objectUploads")!="Queued" && !env.ContainsKey("LARP_OBJECT_DIRECT")) {
+                env["LARP_OBJECT_DIRECT"]="auto";
+                env["BLACK_TEA_PARTIAL_UPLOADS"]="1";
+            }
             // Recover startup workers after a memory dip. During play keep
             // capacity for draw requests without taking all logical CPUs.
             env["LARP_PIPELINE_RECOVERY"]="1";
@@ -505,15 +570,33 @@ static class Engine
         env.Remove("BLACK_TEA_NATIVE_MESH");
         env.Remove("BLACK_TEA_NATIVE_HDR");
         env.Remove("BLACK_TEA_RADEON_VRS");
+        env.Remove("BLACK_TEA_NR_PASSES");
+        if(!shaders && gpu.IsRtx && p.On("nrTwice"))
+            env["BLACK_TEA_NR_PASSES"]="2";
         if(!shaders) {
             env["BLACK_TEA_FOCUS"]=p.FocusName;
-            if(p.FocusName=="FPS" && Environment.GetEnvironmentVariable("BLACK_TEA_FULL_RATE")=="1")
-                env["BLACK_TEA_FULL_RATE"]="1";
-            bool nativeMesh=p.Schedule!=2 && (gpu.IsRtx || gpu.NativeRadeon);
-            if(nativeMesh || (p.Schedule!=2 && p.FocusIndex is 0 or 4))env["BLACK_TEA_BIND_PLAN"]="1";
+            // Keep native scale, denoisers, draw distance, VRS and frame generation independent.
+            if(p.MaterialAf>0)env["BLACK_TEA_MATERIAL_AF"]=p.MaterialAf.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            // The full-rate shortcut takes precedence over an explicit VRS request.
+            string rate=p.Pick("materialVrs","Auto");
+            bool request=rate=="On" || (rate!="Off" && p.FocusIndex==0);
+            bool eligible=p.Schedule!=2 && (gpu.IsRtx || gpu.NativeRadeon);
+            bool pair=eligible && request && Environment.GetEnvironmentVariable("BLACK_TEA_FULL_RATE")!="1";
+            if(pair) {
+                env["BLACK_TEA_VRS"]="1";
+                if(gpu.NativeRadeon)env["BLACK_TEA_RADEON_VRS"]="1";
+            } else if(request || p.FocusIndex==0 || rate=="Off")env["BLACK_TEA_FULL_RATE"]="1";
+            if(eligible && p.Pick("noiseGuard")!="Original") {
+                env["BLACK_TEA_NOISE"]=p.Pick("noiseGuard")=="Strong"?"2":"1";
+                if(gpu.NativeRadeon)env["BLACK_TEA_FSR_DENOISE"]="1";
+                if(gpu.IsRtx)env["BLACK_TEA_DLSS_PHASES"]="1";
+            }
+            // Isolate the recent root-binding fast paths on RX 6000.
+            // Keep the user's VRS, upscaler and game profile independent.
+            bool optimizedBindings=p.Schedule!=2 && gpu.RadeonFamily!=6;
+            bool nativeMesh=optimizedBindings && (gpu.IsRtx || gpu.NativeRadeon);
+            if(optimizedBindings && (nativeMesh || p.FocusIndex is 0 or 4))env["BLACK_TEA_BIND_PLAN"]="1";
             if(nativeMesh)env["BLACK_TEA_NATIVE_MESH"]="1";
-            if(nativeMesh && gpu.NativeRadeon && p.FocusIndex==0 && !env.ContainsKey("BLACK_TEA_FULL_RATE"))
-                env["BLACK_TEA_RADEON_VRS"]="1";
             if(p.Best && p.Schedule!=2)env["BLACK_TEA_VRAM"]="best";
             if(gpu.IsRtx && p.Schedule!=2) {
                 env["BLACK_TEA_NATIVE_HDR"]="1";
@@ -527,6 +610,8 @@ static class Engine
                     env["LARP_DRAW_SCALE"]="1";
                 if(gpu.IsAmd)env["BLACK_TEA_RADEON"]="1";
             }
+            if(p.On("rawReflections") || p.On("enhancedReflections"))
+                env["BLACK_TEA_REFLECTIONS"]="1";
             if(p.On("rawReflections"))env["LARP_TITLE_DENOISERS"]="reflections";
         }
         PcPresets.LimitMemory(env,p,Machine.Read(gpu).RamMiB,Environment.ProcessorCount);
@@ -545,5 +630,8 @@ static class Engine
     }
 
     public static string Header(Preferences p,Gpu gpu) =>
-        $"BLACK-TEA {ReleaseVersion} | {gpu.Id} | {p.Model(gpu)} | {p.Resolution} | {p.UpscaleLabel} | PC {p.Pick("pcPreset","Custom")} | Profile {Profile.Fingerprint(p)} | FG {p.FG}{(p.FG>1 && p.Generator!="dlss"?" requested "+p.Generator:"")} | NR {(p.Neural?p.ModelPercent(gpu):0)} | Materials {Preferences.FixNames[p.Materials]} | RR {p.UseRayReconstruction} | MFG {p.Mfg} | {Preferences.Modes[p.Mode]} | {Preferences.Scheduling[p.Schedule]} | Cap {Preferences.Caps[p.Cap]} | Mip {p.Detail} | Sharp {p.Sharpen} | Boost {p.Boost} | DRED {p.Dred} | PreventTearing {p.NoTearing} | VSync {p.On("vsync")}"+(p.ReducedRt?" | Scene RT Reduced":"")+(p.EdgeControl(gpu)?" | FSR edges Gentle":"")+(p.On("rawReflections")?" | RAW reflections":"")+(p.FocusName=="Balanced"?"":" | Focus "+p.FocusName);
+        $"BLACK-TEA {ReleaseVersion} | {gpu.Id} | {p.Model(gpu)} | {p.Resolution} | {p.UpscaleLabel} | PC {p.Pick("pcPreset","Custom")} | Profile {Profile.Fingerprint(p)} | FG {p.FG}{(p.FG>1 && p.Generator!="dlss"?" requested "+p.Generator:"")} | NR {(p.Neural?p.ModelPercent(gpu):0)} | Materials {Preferences.FixNames[p.Materials]} | RR {p.UseRayReconstruction} | MFG {p.Mfg} | {Preferences.Modes[p.Mode]} | {Preferences.Scheduling[p.Schedule]} | Cap {Preferences.Caps[p.Cap]} | Mip {p.Detail} | Sharp {p.Sharpen} | Boost {p.Boost} | DRED {p.Dred} | PreventTearing {p.NoTearing} | VSync {p.On("vsync")}"+(p.ReducedRt?" | Scene RT Reduced":"")+(p.EdgeControl(gpu)?" | FSR edges Gentle":"")+(p.On("rawReflections")?" | RAW reflections":p.On("enhancedReflections")?" | Enhanced reflections":" | Game reflections") + (p.Pick("materialVrs","Auto")=="Auto"?"":" | VRS "+p.Pick("materialVrs"))+
+            (p.Pick("noiseGuard","Balanced")=="Balanced"?"":" | Noise "+p.Pick("noiseGuard"))+
+            (p.ConsoleChoice=="Auto"?"":" | Console "+p.ConsoleChoice)+
+            (p.Pick("objectUploads","Auto")=="Auto"?"":" | Upload "+p.Pick("objectUploads"))+(p.FocusName=="Balanced"?"":" | Focus "+p.FocusName);
 }

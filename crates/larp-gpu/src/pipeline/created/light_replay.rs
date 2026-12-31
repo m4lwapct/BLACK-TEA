@@ -199,6 +199,9 @@ fn replay_exact_pipeline_keys_on_hardware() {
         let pso = super::super::host::HostPipeline::new(&shaders, graphics.as_deref(), false)
             .expect("captured PSO creation");
         println!("D3D12 accepted {key} paired={} native={}", pso.paired, pso.materials.is_some());
+        if std::env::var_os("TEA_CHECK_BIND_AHEAD").is_some() {
+            super::super::make::check_bind_ahead(super::super::make::Pending::new(shaders,graphics));
+        }
         if keys.is_empty() { break; }
     }
     assert!(keys.is_empty(), "pipeline keys missing {keys:?}");

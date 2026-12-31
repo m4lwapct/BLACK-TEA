@@ -18,7 +18,7 @@ cbuffer Params : register(b0) {
 };
 ByteAddressBuffer tiled : register(t0);
 RWByteAddressBuffer out_bytes : register(u0);
-[numthreads(64, 1, 1)]
+[numthreads(8, 16, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     uint x = id.x, y = id.y;
     if (x >= width || y >= height) return;
@@ -375,11 +375,20 @@ fn parameters(layout: &Layout, mip: u32, row_pitch: u32) -> Option<[u32; 24]> {
     Some(params)
 }
 
-// Runtime recording only. Keep this opt-in until matched performance and
-// visual checks are complete, outside the manifest's LARP_ inputs.
+// Independent ranges share transitions. An explicit 0/off keeps the
+// serialized path for driver comparisons, as do overlapping reservations.
 fn batch_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VODKA_BATCH_DETILE").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| crate::enabled_by_default("VODKA_BATCH_DETILE"))
+}
+
+// Interval counters for streamed mip uploads, independent of the HUD.
+static GPU_MIPS: AtomicU64 = AtomicU64::new(0);
+static GPU_BYTES: AtomicU64 = AtomicU64::new(0);
+static BARRIER_CALLS_SAVED: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn upload_stats() -> [u64; 3] {
+    [&GPU_MIPS, &GPU_BYTES, &BARRIER_CALLS_SAVED].map(|v| v.swap(0, Ordering::Relaxed))
 }
 
 enum Command<'a, O, D> {
@@ -479,6 +488,8 @@ unsafe fn record_wave_with<'a, O>(
     detile: impl Fn(&'a O) -> Option<&'a Prepared>,
     mut copy: impl FnMut(&O),
 ) {
+    let mut bound = None;
+    let (mut mips, mut bytes, mut calls) = (0u64, 0u64, 0u64);
     schedule_wave(
         ops,
         batch,
@@ -492,24 +503,46 @@ unsafe fn record_wave_with<'a, O>(
                     .collect();
                 // SAFETY: the caller holds each arena through submission.
                 unsafe { list.ResourceBarrier(&barriers) };
+                calls += 1;
             }
             Command::Dispatch(d) => {
                 // SAFETY: prepare initialized the pass and reserved this UAV range.
-                unsafe { dispatch(pass.expect("prepared detile pass"), list, d) };
+                unsafe { dispatch(pass.expect("prepared detile pass"), list, d, &mut bound) };
+                mips += 1;
+                bytes += u64::from(d.params[0]) * u64::from(d.params[1]) * u64::from(d.params[3]);
             }
-            Command::Copy(op) => copy(op),
+            Command::Copy(op) => {
+                // Do not assume the callback preserves compute state.
+                bound = None;
+                copy(op);
+            }
         },
     );
+    if mips > 0 {
+        GPU_MIPS.fetch_add(mips, Ordering::Relaxed);
+        GPU_BYTES.fetch_add(bytes, Ordering::Relaxed);
+        BARRIER_CALLS_SAVED.fetch_add(3 * mips - calls, Ordering::Relaxed);
+    }
 }
 
 // SAFETY: caller supplies an open list and keeps prepared resources alive through execution.
-unsafe fn dispatch(pass: &Pass, list: &ID3D12GraphicsCommandList, prepared: &Prepared) {
+unsafe fn dispatch(
+    pass: &Pass,
+    list: &ID3D12GraphicsCommandList,
+    prepared: &Prepared,
+    bound: &mut Option<[u32; 24]>,
+) {
     // SAFETY: the list is open, the resources live through the submission, and
     // prepare established row, source, and output bounds.
     unsafe {
-        list.SetComputeRootSignature(&pass.root);
-        list.SetPipelineState(&pass.pipeline);
-        list.SetComputeRoot32BitConstants(0, 24, prepared.params.as_ptr().cast(), 0);
+        if bound.is_none() {
+            list.SetComputeRootSignature(&pass.root);
+            list.SetPipelineState(&pass.pipeline);
+        }
+        if bound.as_ref() != Some(&prepared.params) {
+            list.SetComputeRoot32BitConstants(0, 24, prepared.params.as_ptr().cast(), 0);
+            *bound = Some(prepared.params);
+        }
         list.SetComputeRootShaderResourceView(
             1,
             prepared.raw.GetGPUVirtualAddress() + prepared.raw_at,
@@ -518,7 +551,9 @@ unsafe fn dispatch(pass: &Pass, list: &ID3D12GraphicsCommandList, prepared: &Pre
             2,
             prepared.output.GetGPUVirtualAddress() + prepared.footprint.Offset,
         );
-        list.Dispatch(prepared.params[0].div_ceil(64), prepared.params[1], 1);
+        // The shader works on 8x16 compressed blocks, including partial
+        // groups on the right and bottom edges of rectangular levels.
+        list.Dispatch(prepared.params[0].div_ceil(8), prepared.params[1].div_ceil(16), 1);
     }
 }
 
@@ -967,6 +1002,8 @@ mod tests {
                 (1024, 1024, 16, Swizzle::SW_64KB_S, DXGI_FORMAT_BC7_UNORM),
                 (384, 256, 16, Swizzle::SW_4KB_S, DXGI_FORMAT_BC6H_UF16),
                 (512, 512, 8, Swizzle::SW_4KB_D, DXGI_FORMAT_BC4_UNORM),
+                (1004, 764, 8, Swizzle::SW_64KB_S, DXGI_FORMAT_BC1_UNORM),
+                (516, 300, 16, Swizzle::SW_4KB_D, DXGI_FORMAT_BC7_UNORM),
             ] {
                 let layout = layout_with(swizzle, Dimension::Tex2d, width, height, 1, bpe, 1);
                 assert!(supports(&layout, 0));

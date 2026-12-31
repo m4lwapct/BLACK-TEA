@@ -665,7 +665,7 @@ pub fn locked(lock: Lock) {
         if lock.mode == 1 {
             object.leave(crate::bufobj::Leave::ReadLock);
         } else {
-            crate::bufobj::lock_opened(&object);
+            crate::bufobj::lock_opened(&object, (lock.ptr, lock.size, lock.mode));
         }
         return;
     }
@@ -762,12 +762,13 @@ pub fn unlocking(lock: Lock) {
     if lock.mode == 1 {
         return;
     }
-    // A buffer object of `crate::bufobj`: the whole object goes up from
-    // title memory, whether the lock's opening was seen or not; before its
-    // first use nothing does.
+    // First use still initializes the entire buffer. A later write can
+    // publish only an exact, matching window from the same object.
     if let Some(object) = lock_object(&lock) {
-        crate::bufobj::lock_closing(&object);
-        let how = crate::shadow::object_written(&object);
+        let span = crate::bufobj::lock_closing(&object, (lock.ptr, lock.size, lock.mode));
+        static PARTIAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let enabled = *PARTIAL.get_or_init(|| std::env::var("BLACK_TEA_PARTIAL_UPLOADS").as_deref() == Ok("1"));
+        let how = crate::shadow::object_written_range(&object, span.filter(|_| enabled));
         crate::bufobj::closed(&object, how);
         return;
     }

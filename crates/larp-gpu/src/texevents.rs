@@ -1277,7 +1277,7 @@ fn read_bytes(late: &Late, by_drain: bool) -> Bytes {
         if check_on() {
             hash = Some(hash_runs(tiled, &late.shape.runs));
         }
-        crate::texture::detile_into(&late.shape.layout, tiled, at, &f.parts)
+        crate::texture::detile_into(&late.shape.layout, tiled, at, f.total, &f.parts)
     });
     let counted = if by_drain { 0 } else { f.total };
     if !matches!(*late.state(), Bytes::Reading) {
@@ -3014,6 +3014,61 @@ pub(crate) fn due() -> Vec<u64> {
 /// the frame then, the slot and the texture.
 static LINGER: Mutex<Vec<(u64, u64, u64, Arc<Hosted>)>> = Mutex::new(Vec::new());
 static LINGERING: AtomicU64 = AtomicU64::new(0);
+// Lower bounds for the whole queue. A negative test skips both hold locks
+// and the scan. A positive test still validates the individual fences and
+// holds. Updates are serialized by LINGER, including out-of-order inserts.
+static NEXT_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
+static NEXT_FENCE: AtomicU64 = AtomicU64::new(u64::MAX);
+
+#[derive(Clone, Copy)]
+struct Retirement {
+    frame: u64,
+    fence: u64,
+}
+
+impl Retirement {
+    const EMPTY: Self = Self { frame: u64::MAX, fence: u64::MAX };
+
+    fn load() -> Self {
+        Self {
+            frame: NEXT_FRAME.load(std::sync::atomic::Ordering::Acquire),
+            fence: NEXT_FENCE.load(std::sync::atomic::Ordering::Acquire),
+        }
+    }
+
+    fn include(&mut self, since: u64, number: u64) {
+        self.frame = self.frame.min(since.saturating_add(LINGER_FRAMES));
+        self.fence = self.fence.min(number);
+    }
+
+    fn publish(self) {
+        NEXT_FRAME.store(self.frame, std::sync::atomic::Ordering::Release);
+        NEXT_FENCE.store(self.fence, std::sync::atomic::Ordering::Release);
+    }
+
+    fn possible(self, frame: u64, finished: u64) -> bool {
+        frame >= self.frame && finished >= self.fence
+    }
+}
+
+#[test]
+fn retirement_bounds_never_skip_an_eligible_slot() {
+    let entries = [(3, 10), (6, 8), (1, 21), (8, 2), (0, 34)];
+    for mask in 0u32..1 << entries.len() {
+        let mut next = Retirement::EMPTY;
+        for (i, &(since, number)) in entries.iter().enumerate() {
+            if mask & (1 << i) != 0 { next.include(since, number); }
+        }
+        for frame in 0..12 {
+            for finished in 0..36 {
+                let ready = entries.iter().enumerate().any(|(i, &(since, number))|
+                    mask & (1 << i) != 0 && since + LINGER_FRAMES <= frame && number <= finished);
+                assert!(!ready || next.possible(frame, finished));
+                if mask.count_ones() <= 1 { assert_eq!(ready, next.possible(frame, finished)); }
+            }
+        }
+    }
+}
 
 /// Frames a slot keeps a released texture: the title's own wait between a
 /// range's last view and its free (`g_frame_render_counter + 2`).
@@ -3029,10 +3084,17 @@ const LINGER_FRAMES: u64 = 2;
 /// held on it until its copy runs before every reader), or else until
 /// submission `number` and every one before it have finished and
 /// [`LINGER_FRAMES`] frames have gone by ([`lingered`]).
-pub(crate) fn linger(handle: u64, hosted: Arc<Hosted>, number: u64) {
-    add(LINGER_BEGUN, 1);
-    LINGER.lock().unwrap_or_else(|e| e.into_inner()).push((number, crate::frame::current(), handle, hosted));
-    LINGERING.fetch_add(1, Relaxed);
+pub(crate) fn linger(released: Vec<(u64, Arc<Hosted>)>, number: u64) {
+    if released.is_empty() { return; }
+    let count = released.len() as u64;
+    add(LINGER_BEGUN, count);
+    let mut all = LINGER.lock().unwrap_or_else(|e| e.into_inner());
+    let frame = crate::frame::current();
+    all.extend(released.into_iter().map(|(h, texture)| (number, frame, h, texture)));
+    let mut next = Retirement::load();
+    next.include(frame, number);
+    next.publish();
+    LINGERING.fetch_add(count, std::sync::atomic::Ordering::Release);
 }
 
 /// The slots of [`linger`] whose time is over (`finished`: the last
@@ -3043,10 +3105,13 @@ pub(crate) fn linger(handle: u64, hosted: Arc<Hosted>, number: u64) {
 /// until `crate::slotfree` gives it back ([`slot_returning`] makes it); one
 /// made from a record since is not among them.
 pub(crate) fn lingered(finished: u64) -> Vec<(u64, Arc<Hosted>)> {
-    if LINGERING.load(Relaxed) == 0 {
+    if LINGERING.load(std::sync::atomic::Ordering::Acquire) == 0 {
         return Vec::new();
     }
     let frame = crate::frame::current();
+    if !Retirement::load().possible(frame, finished) {
+        return Vec::new();
+    }
     let holding = (HOLDING.load(Relaxed) > 0).then(held);
     let mut over = Vec::new();
     {
@@ -3054,26 +3119,31 @@ pub(crate) fn lingered(finished: u64) -> Vec<(u64, Arc<Hosted>)> {
         // A freed slot held on it stays until its hold ends ([`freed_held`]).
         let freed_holding = (FREED_COUNT.load(Relaxed) > 0).then(freed);
         let freed_held = |handle: &u64| freed_holding.as_ref().is_some_and(|f| f.contains_key(handle));
+        let mut next = Retirement::EMPTY;
         let mut i = 0;
         while i < all.len() {
             let (number, since, handle, _) = &all[i];
             if *number <= finished
-                && since + LINGER_FRAMES <= frame
+                && since.saturating_add(LINGER_FRAMES) <= frame
                 && !holding.as_ref().is_some_and(|h| h.contains_key(handle))
                 && !freed_held(handle)
             {
                 let (_, _, handle, hosted) = all.swap_remove(i);
                 over.push((handle, hosted));
             } else {
+                // A mature held slot must be reconsidered as soon as the
+                // hold ends, including in the very same frame.
+                next.include(*since, *number);
                 i += 1;
             }
         }
+        next.publish();
+        LINGERING.fetch_sub(over.len() as u64, std::sync::atomic::Ordering::Release);
     }
     drop(holding);
     if over.is_empty() {
         return over;
     }
-    LINGERING.fetch_sub(over.len() as u64, Relaxed);
     with_registry(|r| {
         over.retain(|(handle, hosted)| {
             if r.lingering.get(handle).is_some_and(|(_, h)| Arc::ptr_eq(h, hosted)) {
@@ -4182,7 +4252,7 @@ fn feed_made(
                 add(if host.fed() { EVENT_LOST } else { counts.left + kind }, 1);
                 continue;
             };
-            if !crate::texture::detile_into(&layout, &tiled[..layout.size as usize], data, &f.parts) {
+            if !crate::texture::detile_into(&layout, &tiled[..layout.size as usize], data, f.total, &f.parts) {
                 add(NOT_DETILED, 1);
                 if host.fed() {
                     add(EVENT_LOST, 1);

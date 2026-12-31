@@ -136,6 +136,10 @@ impl<H: Clone> Slabs<H> {
     /// `size` bytes, made by `make` if the last does not hold it; `None`
     /// for a copy to commit on its own.
     fn place_with_gone(&mut self, size: u64, compact: bool, make: impl FnOnce(u64) -> Option<H>) -> Placing<H> {
+        self.place_limited(size, compact, HEAP, make)
+    }
+
+    fn place_limited(&mut self, size: u64, compact: bool, cap: u64, make: impl FnOnce(u64) -> Option<H>) -> Placing<H> {
         let mut out = Placing { placed: None, gone: None };
         if size == 0 || size > LARGEST {
             return out;
@@ -159,7 +163,7 @@ impl<H: Clone> Slabs<H> {
         out.gone = self.now.take().map(|n| n.heap);
         let live = counts.live.load(Relaxed);
         let kept = counts.kept.load(Relaxed);
-        let capacity = next_capacity(compact, live, kept, bytes);
+        let capacity = next_capacity(compact, live, kept, bytes).min(cap);
         if !may_grow(live, kept, bytes, capacity) {
             return out;
         }
@@ -191,15 +195,33 @@ static SHARED_COUNTS: Counts = Counts {
 };
 // Separate whole-resource, window and upload lifetimes on compact cards.
 // Growth still uses one lock and a single aggregate limit across all lanes.
-static LOCAL: Mutex<[Slabs<ID3D12Heap>; 3]> =
-    Mutex::new([const { Slabs { counts: &COUNTS, now: None } }; 3]);
+const PRODUCERS: usize = 3;
+static LOCAL: Mutex<[Slabs<ID3D12Heap>; 2 * PRODUCERS]> =
+    Mutex::new([const { Slabs { counts: &COUNTS, now: None } }; 2 * PRODUCERS]);
+
+// Under VRAM pressure a 64 KiB survivor should not pin the heap of a
+// multi-MiB burst. Split each producer only while memory is tight. Each
+// extra open heap is at most 2 MiB, still subject to the aggregate limit.
+// No previously used offsets can be returned, even after a pressure change.
+fn local_lane(size: u64, producer: usize, compact: bool, pressure: bool) -> (usize, u64) {
+    if !compact {
+        (0, HEAP)
+    } else if pressure && size <= 2 * ALIGN {
+        (PRODUCERS + producer, MEDIUM)
+    } else {
+        (producer, HEAP)
+    }
+}
 
 fn next_capacity(compact: bool, live: u64, kept: u64, bytes: u64) -> u64 {
     let gap = kept.saturating_sub(live);
     // Reduce stranding for small buffers during long streaming sessions.
     // Large copies retain the normal burst size.
-    if compact && bytes <= 2 * ALIGN && gap >= 192 << 20 && gap >= live / 2 {
-        return 1 << 20;
+    // During sustained streaming, avoid repeatedly switching back to
+    // 2 MiB growth as the gap crosses half the live set. Only use the
+    // smaller slab for tiny requests, never for a large streaming burst.
+    if compact && bytes <= 2 * ALIGN && gap >= 160 << 20 && gap >= live / 3 {
+        return SMALL;
     }
     if compact && bytes <= 4 * ALIGN && gap >= 64 << 20 && gap >= live / 4 {
         return 2 << 20;
@@ -235,6 +257,11 @@ pub(crate) fn sample_budget(card: Option<crate::cardmem::Figures>) {
     let old = DEPTH.load(Relaxed);
     let next = card.map_or(0, |f| depth_for(f.budget.saturating_sub(f.used), old));
     if next != old { DEPTH.store(next, Relaxed); }
+}
+
+// Reuse the once-per-frame DXGI budget sample and its hysteresis.
+pub(crate) fn direct_headroom() -> bool {
+    depth() == 2
 }
 
 fn depth() -> usize {
@@ -305,9 +332,9 @@ fn local(size: u64, lane: usize) -> Option<(ID3D12Heap, u64, Placed)> {
         return None;
     }
     let compact = crate::cardmem::tight_budget();
-    let index = if compact { lane } else { 0 };
+    let (index, cap) = local_lane(size, lane, compact, crate::cardmem::trim_idle());
     let out = LOCAL.lock().unwrap_or_else(|e| e.into_inner())[index]
-        .place_with_gone(size, compact, next_heap);
+        .place_limited(size, compact, cap, next_heap);
     drop(out.gone);
     if let Some((_, 0, placed)) = &out.placed {
         refill(placed.book.capacity);
@@ -582,6 +609,88 @@ mod tests {
             depth = depth_for(room << 20, depth);
             assert_eq!(depth, expected);
         }
+    }
+
+    #[test]
+    fn traffic_snapshot_limits_stranding_without_shrinking_large_allocations() {
+        for (live, kept) in [(445u64, 693u64), (510, 736), (442, 568)] {
+            let bytes = |size| next_capacity(true, live << 20, kept << 20, size);
+            assert_eq!(bytes(ALIGN), if kept - live >= 160 { SMALL } else { MEDIUM });
+            assert_eq!(bytes(LARGEST), COMPACT);
+            assert_eq!(next_capacity(false, live << 20, kept << 20, ALIGN), HEAP);
+        }
+    }
+
+    #[test]
+    fn pressure_separates_small_and_large_copies_with_one_budget() {
+        for p in 0..PRODUCERS {
+            assert_eq!(local_lane(ALIGN, p, false, true), (0, HEAP));
+            assert_eq!(local_lane(ALIGN, p, true, false), (p, HEAP));
+            assert_eq!(local_lane(2 * ALIGN, p, true, true), (PRODUCERS + p, MEDIUM));
+            assert_eq!(local_lane(2 * ALIGN + 1, p, true, true), (p, HEAP));
+        }
+        let c = counts();
+        c.kept.store(SLACK, Relaxed);
+        let mut pool = Slabs::<usize> { counts: c, now: None };
+        let out = pool.place_limited(ALIGN, true, MEDIUM, |_| panic!("must respect aggregate budget"));
+        assert!(out.placed.is_none());
+    }
+
+    #[test]
+    fn pressure_lanes_keep_fresh_offsets_across_pressure_changes() {
+        let c = counts();
+        let mut pools = [(); 2 * PRODUCERS].map(|_| Slabs { counts: c, now: None });
+        let mut ends = Vec::new();
+        let mut random = 0x12345678_u32;
+        for i in 0..5000 {
+            random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+            let size = 1 + u64::from(random % (LARGEST as u32));
+            let (lane, cap) = local_lane(size, i % PRODUCERS, true, i % 7 < 5);
+            let (heap, at, _) = pools[lane].place_limited(size, true, cap, |capacity| {
+                assert!(capacity <= cap);
+                ends.push((0, capacity));
+                Some(ends.len()-1)
+            }).placed.unwrap();
+            assert!(at >= ends[heap].0 && at.is_multiple_of(ALIGN));
+            ends[heap].0 = at + size.next_multiple_of(ALIGN);
+            assert!(ends[heap].0 <= ends[heap].1);
+        }
+        drop(pools);
+        assert_eq!(c.live.load(Relaxed), 0);
+        assert_eq!(c.kept.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn pressure_lanes_release_transient_bursts_with_live_small_copies() {
+        fn replay(split: bool) -> (u64, u64, usize) {
+            let c = counts();
+            let base = 440 << 20;
+            let retained = 650 << 20;
+            c.live.store(base, Relaxed);
+            c.kept.store(retained, Relaxed);
+            let mut pools = [(); 2 * PRODUCERS].map(|_| Slabs { counts: c, now: None });
+            let mut pins = Vec::new();
+            let mut heaps = 0;
+            for _ in 0..48 {
+                let mut short = Vec::new();
+                for size in [LARGEST, ALIGN, LARGEST, LARGEST, LARGEST] {
+                    let (lane, cap) = local_lane(size, 0, true, split);
+                    let out = pools[lane].place_limited(size, true, cap, |_| { heaps += 1; Some(heaps) });
+                    let (_, _, lease) = out.placed.unwrap();
+                    if size == ALIGN { pins.push(lease); } else { short.push(lease); }
+                }
+            }
+            let snapshot = (c.live.load(Relaxed) - base, c.kept.load(Relaxed) - retained, heaps);
+            drop((pools, pins));
+            assert_eq!(c.live.load(Relaxed), base);
+            assert_eq!(c.kept.load(Relaxed), retained);
+            snapshot
+        }
+        let old = replay(false);
+        let new = replay(true);
+        eprintln!("size isolation (live, kept, heaps) {old:?} -> {new:?}");
+        assert_eq!(new.0, old.0);
+        assert!(new.1 < old.1 && new.2 <= old.2);
     }
 
     #[test]

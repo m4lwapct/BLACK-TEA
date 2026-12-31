@@ -601,6 +601,15 @@ impl Feature {
         result
     }
 
+    // Two passes need distinct histories. A duplicate handle is already
+    // owned by the first pass and must never be released twice.
+    pub(super) fn independent_of(&mut self, first: &Self) -> bool {
+        if self.handle == first.handle {
+            self.handle = 0;
+        }
+        self.created()
+    }
+
     pub(super) fn created(&self) -> bool {
         self.handle != 0
     }

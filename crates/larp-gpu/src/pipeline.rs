@@ -933,6 +933,23 @@ fn pipeline<'a>(this: This) -> &'a Pipeline {
     unsafe { &*this.cast::<Pipeline>() }
 }
 
+pub(crate) use make::bind_counts;
+
+/// A retained SET_PIPELINE payload. Only accept this module's concrete
+/// pipeline objects. A builder has no render pipeline to request.
+#[inline]
+pub(crate) fn deferred_bind(this: This) {
+    // SAFETY: the recording just retained this COM object. Its first
+    // word is a vtable pointer even for a non-pipeline object.
+    if this.is_null() || unsafe { this.cast::<*const *const ()>().read() } != FUNCTIONS.0.as_ptr() {
+        return;
+    }
+    let p=pipeline(this);
+    if !p.builder && !p.bound.load(std::sync::atomic::Ordering::Relaxed) {
+        make::bind_ahead(&p.host);
+    }
+}
+
 /// List method: logs each pipeline's shaders the first time a list binds
 /// it, so a run lists the shaders its frames need first.
 pub(crate) fn bound(this: This) {
@@ -1745,3 +1762,10 @@ mod shed_tests {
         rebalance(r.translated().unwrap());
     }
 }
+
+/// A hint for repeat offline checks only. An unknown adapter, driver or
+/// software device always requires a fresh check.
+pub fn preparation_identity() -> Option<&'static str> {
+    if crate::shader_cache::offline_warp() { None } else { crate::host::PREPARE_DEVICE.get().map(String::as_str) }
+}
+

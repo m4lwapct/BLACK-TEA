@@ -497,6 +497,9 @@ pub(crate) fn pressure_tick(frame: u64) {
     let active = trim_idle();
     let next = card.is_some_and(|f| trim_idle_for(f, active));
     if next != active { TRIM_IDLE.store(next, Relaxed); }
+    if next && frame.is_multiple_of(64) {
+        crate::dlssfg::trim_cold_guide_pair(frame);
+    }
     // Only this function accesses PRESSURE, always by try_lock. Serialize
     // the sample and elastic step so two ticks cannot consume the same event.
     let Ok(mut g) = PRESSURE.try_lock() else { return };

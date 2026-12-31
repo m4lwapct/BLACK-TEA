@@ -514,6 +514,7 @@ pub(crate) struct Dispatched {
 /// a list holds a share until the list has run.
 struct InputCopies {
     epoch: AtomicU64,
+    last_frame: AtomicU64,
     depth: ID3D12Resource,
     vectors: ID3D12Resource,
     made_for: [D3D12_RESOURCE_DESC; 2],
@@ -622,6 +623,45 @@ pub(crate) fn discard_idle_inputs() {
     retire_resized();
 }
 
+// Keep one warm spare for recording ahead. Drop at most one *excess*
+// pair per pressure tick, and never a pair held by a command list,
+// generator, pacer, or NR. A pair is cold only after 120 unused frames.
+fn cold_spare<T>(pool: &[Arc<T>], frame: u64, last: impl Fn(&T) -> u64) -> Option<usize> {
+    let mut idle = 0;
+    let mut oldest = None;
+    for (i, pair) in pool.iter().enumerate() {
+        if Arc::strong_count(pair) != 1 { continue; }
+        idle += 1;
+        let age = frame.saturating_sub(last(pair));
+        if age >= 120 && oldest.is_none_or(|(_, a)| age > a) {
+            oldest = Some((i, age));
+        }
+    }
+    oldest.filter(|_| idle > 1).map(|(i, _)| i)
+}
+
+pub(crate) fn trim_cold_guide_pair(frame: u64) {
+    let Ok(mut pool) = COPIES.try_lock() else { return };
+    let Some(i) = cold_spare(&pool, frame, |p| p.last_frame.load(Relaxed)) else { return };
+    let old = pool.swap_remove(i);
+    drop(pool);
+    tracing::info!(frame, w = old.made_for[0].Width, h = old.made_for[0].Height,
+        "BLACK-TEA VRAM pressure released one excess idle guide pair");
+    drop(old);
+}
+
+#[test]
+fn guide_pressure_keeps_in_flight_pairs_young_copies_and_one_spare() {
+    let hot = Arc::new(299_u64);
+    let in_flight = Arc::new(0_u64);
+    let pool = vec![in_flight.clone(), hot, Arc::new(180_u64), Arc::new(90_u64)];
+    assert_eq!(cold_spare(&pool, 300, |t| *t), Some(3));
+    assert_eq!(cold_spare(&pool[..3], 300, |t| *t), Some(2));
+    assert_eq!(cold_spare(&pool[..3], 299, |t| *t), None);
+    assert_eq!(cold_spare(&pool[..2], 800, |t| *t), None);
+    assert_eq!(cold_spare(&pool, 1, |t| *t), None);
+}
+
 /// Inputs by title list until submission, or `None` if the upscale or
 /// the input copy failed.
 static PENDING: Mutex<Vec<(usize, Option<Inputs>)>> = Mutex::new(Vec::new());
@@ -705,9 +745,72 @@ fn texture(desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES) -> Option<I
     }
 }
 
+/// Streamline consumes only the top-left rectangle tagged at present.
+/// Avoid copying unused allocation padding. Restrict region copies to
+/// ordinary single-plane guides. Depth/stencil and MSAA need full copies.
+fn guide_region(d: &D3D12_RESOURCE_DESC, [w, h]: [u32; 2]) -> bool {
+    use windows::Win32::Graphics::Dxgi::Common::*;
+    w > 0 && h > 0
+        && u64::from(w) <= d.Width && h <= d.Height
+        && (u64::from(w) != d.Width || h != d.Height)
+        && d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        && d.DepthOrArraySize == 1 && d.MipLevels == 1 && d.SampleDesc.Count == 1
+        && !d.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)
+        && matches!(d.Format, DXGI_FORMAT_R16G16_FLOAT | DXGI_FORMAT_R16G16_SNORM
+            | DXGI_FORMAT_R32G32_FLOAT | DXGI_FORMAT_R32_FLOAT | DXGI_FORMAT_R16_FLOAT)
+}
+
+#[test]
+fn guide_region_excludes_other_subresources_and_unbounded_extents() {
+    use windows::Win32::Graphics::Dxgi::Common::*;
+    let d = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D, Width: 2560, Height: 1440,
+        DepthOrArraySize: 1, MipLevels: 1, Format: DXGI_FORMAT_R16G16_FLOAT,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, ..Default::default()
+    };
+    for dims in [[2128,1200],[2560,1200],[2128,1440]] {
+        assert!(guide_region(&d, dims));
+    }
+    for dims in [[0,1440],[2560,1440],[2561,1200],[2128,1441]] {
+        assert!(!guide_region(&d, dims));
+    }
+    for other in [
+        D3D12_RESOURCE_DESC { MipLevels: 2, ..d },
+        D3D12_RESOURCE_DESC { DepthOrArraySize: 2, ..d },
+        D3D12_RESOURCE_DESC { Format: DXGI_FORMAT_D32_FLOAT, ..d },
+        D3D12_RESOURCE_DESC { Flags: D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, ..d },
+        D3D12_RESOURCE_DESC { SampleDesc: DXGI_SAMPLE_DESC { Count: 4, Quality: 0 }, ..d },
+    ] {
+        assert!(!guide_region(&other, [2128,1200]));
+    }
+}
+
+// The destination is allocated at the exact extent, not a partially
+// populated full-size surface. The source rectangle belongs to this
+// dispatch, never to the pool, which may reuse the same target next time.
+fn copy_guide(list: &ID3D12GraphicsCommandList, dst: &ID3D12Resource, src: &ID3D12Resource, region: Option<[u32; 2]>) {
+    use windows::Win32::Graphics::Direct3D12::*;
+    // SAFETY: dispatched brackets both resources and holds them through
+    // submission. The borrowed locations never release the COM pointers.
+    unsafe {
+        if let Some([w,h]) = region {
+            let at = |r: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::transmute_copy(r),
+                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+            };
+            let area = D3D12_BOX { left: 0, top: 0, front: 0, right: w, bottom: h, back: 1 };
+            list.CopyTextureRegion(&at(dst), 0, 0, 0, &at(src), Some(&area));
+        } else {
+            list.CopyResource(dst, src);
+        }
+    }
+}
+
 /// Reuses idle copies of the same shape, or makes a pair in a free slot.
-/// If all six are held by lists or presents, this frame skips generation.
-fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<InputCopies>> {
+/// If all slots are held by lists or presents, this frame skips generation.
+fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource, d: &Dispatched)
+    -> Option<(Arc<InputCopies>, [Option<[u32; 2]>; 2])> {
     let (depth_desc, depth_key) = describe(depth);
     let (vectors_desc, vectors_key) = describe(vectors);
     // As the title's, less what only its own use needs: a copy is written
@@ -717,18 +820,37 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
         desc.Flags &= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
         desc
     };
-    let made_for = [like(depth_desc), like(vectors_desc)];
+    let mut made_for = [like(depth_desc), like(vectors_desc)];
+    let mut regions = [None; 2];
+    let extents = [d.render, if d.vectors_at_output { d.upscale } else { d.render }];
+    if running() == Some(Generator::Dlss) && crate::dlss::nr::epoch() == 0
+        && !crate::framewarp::wants_inputs() && !crate::xefg::presents()
+    {
+        for (i, desc) in [depth_desc, vectors_desc].iter().enumerate() {
+            if guide_region(desc, extents[i]) {
+                let [w,h] = extents[i];
+                regions[i] = Some([w,h]);
+                made_for[i].Width = u64::from(w);
+                made_for[i].Height = h;
+                static FIRST: [Once; 2] = [Once::new(), Once::new()];
+                FIRST[i].call_once(|| tracing::info!(guide=i, source_width=desc.Width,
+                    source_height=desc.Height, w,h,"BLACK-TEA FG guide padding skipped"));
+            }
+        }
+    }
     let mut pool = held(&COPIES);
     match copy_slot(&pool, |copies| copies.made_for == made_for)? {
         CopySlot::Reuse(index) => {
             let pair = &pool[index];
             pair.epoch.store(COPY_EPOCH.load(Relaxed), Relaxed);
-            return Some(pair.clone());
+            pair.last_frame.store(crate::frame::current(), Relaxed);
+            return Some((pair.clone(), regions));
         }
         CopySlot::Replace(index) => drop(pool.swap_remove(index)),
         CopySlot::New => {}
     }
     let made = Arc::new(InputCopies {
+        last_frame: AtomicU64::new(crate::frame::current()),
         epoch: AtomicU64::new(COPY_EPOCH.load(Relaxed)),
         depth: texture(&made_for[0], INPUT_REST)?,
         vectors: texture(&made_for[1], INPUT_REST)?,
@@ -741,7 +863,7 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
         "frame generation: copies of the frame's depth and motion vectors made"
     );
     pool.push(made.clone());
-    Some(made)
+    Some((made, regions))
 }
 
 fn wants_inputs() -> bool {
@@ -777,7 +899,7 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         missed_at(Some(title_list), capture);
         return;
     };
-    let Some(copies) = input_copies(&depth.texture, &vectors.texture) else {
+    let Some((copies, regions)) = input_copies(&depth.texture, &vectors.texture, d) else {
         missed_at(Some(title_list), capture);
         return;
     };
@@ -815,8 +937,8 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
             transition(&copies.depth, INPUT_REST, D3D12_RESOURCE_STATE_COPY_DEST),
             transition(&copies.vectors, INPUT_REST, D3D12_RESOURCE_STATE_COPY_DEST),
         ]);
-        list.list.CopyResource(&copies.depth, &depth.texture);
-        list.list.CopyResource(&copies.vectors, &vectors.texture);
+        copy_guide(&list.list, &copies.depth, &depth.texture, regions[0]);
+        copy_guide(&list.list, &copies.vectors, &vectors.texture, regions[1]);
         list.list.ResourceBarrier(&[
             transition(&copies.depth, D3D12_RESOURCE_STATE_COPY_DEST, INPUT_REST),
             transition(&copies.vectors, D3D12_RESOURCE_STATE_COPY_DEST, INPUT_REST),
@@ -2221,7 +2343,14 @@ fn streamline_frame(
     let mut tagged = false;
     let mut warped_for_present: Option<ID3D12Resource> = None;
     let path = crate::framewarp::generation_path(p.field_refused);
-    if crate::framewarp::active() {
+    // Keep presenting the unwarped picture and its matching vectors if the
+    // initial field pipeline is still compiling. Never wait here.
+    let waiting = path == Some(crate::framewarp::WarpPath::RotationField) && crate::framewarp::field::pending();
+    let path = path.filter(|_| !waiting);
+    let began_warp = Instant::now();
+    let mut field_us = 0u64;
+    let mut tag_us = 0u64;
+    if !waiting && crate::framewarp::active() {
         // Say why no warp is recorded under DLSS-G; a recorded one says its own.
         use crate::framewarp::{WarpState, note};
         if hudless.is_some() && stretch {
@@ -2271,6 +2400,7 @@ fn streamline_frame(
                     // After the first warp explicitly write a zero field on
                     // still frames. Never recycle the preceding rotation.
                     if path == Some(crate::framewarp::WarpPath::RotationField) && (target.is_some() || field.is_some()) {
+                        let preparing = Instant::now();
                         match crate::framewarp::field::Field::ensure(&mut field, &host.device, window) {
                             Ok(()) => {
                                 field_recorded = field.as_ref().is_some_and(|f| {
@@ -2283,6 +2413,7 @@ fn streamline_frame(
                                 field_failed = true;
                             }
                         }
+                        field_us = preparing.elapsed().as_micros() as u64;
                     }
                     let fw_src = work.output.as_ref().filter(|_| use_warped_picture(path, target.is_some(), field_recorded));
                     let (read, unread) = if fw_src.is_none() {
@@ -2302,6 +2433,7 @@ fn streamline_frame(
             }
         }
         let extent = |w: u32, h: u32| crate::streamline::Extent { top: 0, left: 0, width: w, height: h };
+        let tagging = Instant::now();
         tagged = crate::streamline::tag(
             frame,
             list,
@@ -2326,7 +2458,9 @@ fn streamline_frame(
                 extent: extent(f.size[0], f.size[1]),
             }),
         );
+        tag_us = tagging.elapsed().as_micros() as u64;
     });
+    let record_us = began_warp.elapsed().as_micros() as u64;
     let has_hudless = hudless.is_some();
     p.retire(Box::new((hudless, inputs.copies.clone())));
     // NR can release its output on the very next present. Its own fence
@@ -2389,6 +2523,11 @@ fn streamline_frame(
         SL_EACH.store(active_count, Relaxed);
         GENERATED_EACH.store(active_count, Relaxed);
     }
+    let options_us = began_warp.elapsed().as_micros() as u64 - record_us;
+    if record_us + options_us > 40_000 {
+        tracing::warn!(record_us, field_us, tag_us, options_us, field_recorded,
+            "DLSS-G slow frame: record includes distortion field and tagging");
+    }
     let continuous = continuous && focused && !changed && active_count == count;
     *earlier = Some(view);
     RESETS.fetch_add(u64::from(reset), Relaxed);
@@ -2398,7 +2537,11 @@ fn streamline_frame(
     // does: on, asked for 2 or more, yet showing one frame a present for
     // SL_STUCK_AFTER presents in a row, it is switched off (on again at the
     // next frame), at most SL_STUCK_TRIES times until it shows more again.
+    let state_start = Instant::now();
     let state = crate::streamline::dlssg_state();
+    if state_start.elapsed().as_millis() >= 40 {
+        tracing::warn!(ms = state_start.elapsed().as_millis() as u64, "DLSS-G slow state query");
+    }
     // This reading covers the preceding interval. Exclude transitions and
     // record it before F9 applies its post-rearm grace estimate.
     SL_PRESENTS.store(recent_presents(SL_PRESENTS.load(Relaxed), continuous, state), Relaxed);

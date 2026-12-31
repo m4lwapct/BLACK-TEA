@@ -112,12 +112,12 @@ public partial class MainWindow
         var saved=Profile.Read(Profile.SettingPath(prefs,configHome));
         foreach(string key in fields)
         {
-            if(gpu.IsAmd && key is "neural_rendering" or "neural_rendering_scale" or "ray_reconstruction" or "reflex" or "frame_warp" or "frame_warp_reach")continue;
+            if((gpu.IsAmd || gpu.IsGtx) && key is "neural_rendering" or "neural_rendering_scale" or "ray_reconstruction" or "reflex" or "frame_warp" or "frame_warp_reach")continue;
             if(prefs.ReducedRt && key=="ray_reconstruction")continue;
             var def=Profile.Catalog.Single(o=>o.Key==key);
             string current=effective.GetValueOrDefault(key,saved.GetValueOrDefault(key,"default"));
             PickRow(key=="panel_scale"?"F9   /   Display size":def.Label,gpu.IsAmd && key=="frame_generation" && prefs.Generator=="xess"?"Requested XeSS ceiling. Radeon currently supports up to 2x. Check Diagnostics for measured output.":def.Help.Replace("vodka.exe","the core").Replace("Get Runtimes in System.","See System & logs."),
-                gpu.IsAmd && key is "upscaler" or "frame_generator" ? def.Values.Where(v=>v!="dlss").ToArray() : ["default",..(key=="frame_generation"?def.Values.Take(prefs.MaxFG(gpu)):def.Values)],current,v=>prefs=Profile.WithValue(prefs,key,v),def.Timing);
+                (gpu.IsAmd || gpu.IsGtx) && key is "upscaler" or "frame_generator" ? def.Values.Where(v=>v!="dlss").ToArray() : ["default",..(key=="frame_generation"?def.Values.Take(prefs.MaxFG(gpu)):def.Values)],current,v=>prefs=Profile.WithValue(prefs,key,v),def.Timing);
         }
     }
 
@@ -203,18 +203,28 @@ public partial class MainWindow
                 LaunchRow("rainFix","Rain fix","Restore free-roam rainfall. The F10 override takes precedence.");
                 Picture(Video);break;
             case 5:
+                if(gpu.IsRtx || gpu.NativeRadeon) {
+                    LaunchRow("materialVrs","Variable Rate Shading (VRS)",
+                        "Auto follows FPS priority. On pairs selected opaque surfaces at 2×1 after warmup. Off keeps full rate. Requires Tier 2. Restart to apply.",
+                        "Auto|Off|On");
+                    LaunchRow("noiseGuard","Noise reduction",
+                        gpu.IsAmd ? "Smooth faint grain after FSR in linear HDR. Original keeps the FSR output. Restart to apply."
+                                  : "Protect edges while filtering faint grain on DLSS or DLAA with RCAS. Original restores the rc.4 filter and jitter. Restart to apply.",
+                        "Balanced|Strong|Original");
+                }
                 if(gpu.IsAmd)
                     PickRow("FSR edge control","Gentle limits FSR sharpening to 0.2 and adjusts eligible material mips at lower render scales. Manual uses your original settings.",
                         ["Gentle","Manual"],prefs.EdgeControl(gpu)?"Gentle":"Manual",v=>prefs=prefs.SetOption("fsrEdges",v=="Manual"?v:""),"Restart");
                 Picture(Upscale);
-                if(gpu.IsAmd)break;
+                if(!gpu.IsRtx)break;
                 LaunchRow("dlssPreset","DLSS model preset","Auto uses the default model.","Auto|M|L|K|J|E|D|C|B|A");
                 LaunchRow("dlssInt8","DLSS INT8","Requires the optional INT8 package. Replaces the MFG plug-in.","Off|auto-precision|auto-performance|m-int8|m-perf|l-int8|l-perf");
                 break;
             case 6:
                 PickRow("Scene ray tracing","Reduced keeps scene lighting and disables distant light RT shadows and Ray Reconstruction. Replaces RC10 Off. Requires DXR 1.1.",
                     ["Hardware","Reduced"],prefs.ReducedRt?"Reduced":"Hardware",v=>prefs=prefs.SetOption("sceneRt",v=="Reduced"?v:""),"Restart");
-                LaunchRow("rawReflections","RAW reflections","Skip the spatial reflection filter. Keeps temporal history. More fine detail may also reveal noise.");
+                PickRow("Reflections","Enhanced raises mirror and reflection quality, water resolution and sample count. RAW also skips the spatial filter and can show noise. Both cost GPU time.",
+                    ["Game","RAW","Enhanced"],prefs.ReflectionMode,v=>prefs=prefs.Reflection(v),"Restart");
                 Picture(World);break;
             case 7:
                 LaunchRow("dsInput","PlayStation input","Choose the input backend.","Auto|native|sdl");
@@ -259,11 +269,13 @@ public partial class MainWindow
             case 9:
                 ButtonRow("F9   /   Frame display","Select the startup view, corner, size and in-game colors.","Open frame display",()=>ShowPage(15));
                 LaunchRow("alias","Shared GPU memory","Reuse compatible render targets on cards up to 12 GB. Off can help diagnose artifacts.","Auto|On|Off");
+                if((gpu.IsRtx || gpu.NativeRadeon) && gpu.MiB>=6000)
+                    LaunchRow("objectUploads","Buffer uploads","Auto uses mapped VRAM when available and updates validated write ranges. Queued restores whole-buffer copies. Restart to apply.","Auto|Queued");
                 LaunchRow("asyncCompute","Async compute",gpu.IsAmd?"Auto checks physical CPU cores. Recovery always disables overlap.":"Recovery always disables this queue.",gpu.IsAmd?"Auto|On|Off":"Auto|Off");
                 LaunchRow("subrenderWorkers","Rendering threads","Let the core choose or set the worker count.","Auto|5|6|7|8");
                 LaunchRow("lazyPipelines","Lazy compilation","Shorten startup at the risk of hitches or missing draws.");
-                PickRow("Shader preparation","Fast translates shaders only. Full includes additional pipelines.",["balanced","fast","full"],prefs.FullPrep?"full":prefs.Pick("prepareMode","balanced"),
-                    v=>prefs=prefs.SetOption("prepareMode",v=="fast"?v:"") with {FullPrep=v=="full"});
+                PickRow("Shader preparation","Fast translates shaders. Balanced also warms pipelines and reuses successful compute checks. Full rechecks all pipelines.",
+                    ["fast","balanced","full"],prefs.PrepareMode,v=>prefs=prefs.Preparation(v));
                 LaunchRow("theme","In-game palette","Colors used by F9 and F10.","Black Tea|ember|obsidian|zinc|ink|paper|chalk");
                 LaunchRow("hidePipelineBanner","Hide compilation meter","Hide the in-game pipeline progress bar.");
                 Number("mipBias","Texture mip bias","Negative values sharpen textures but may increase shimmer.",true);
@@ -274,6 +286,11 @@ public partial class MainWindow
                 break;
             case 10:Picture(Profile.Catalog.Where(o=>o.Group=="Untested").Select(o=>o.Key).ToArray());break;
             case 11:
+                var materialNames=gpu.IsAmd?new[]{"Auto","Full"}:Preferences.FixNames;
+                PickRow("Material fix",gpu.IsAmd?"Auto uses the Radeon shader path. Full disables binding promotion.":
+                    "Targeted protects known materials. Full can cause a large shader rebuild.",
+                    materialNames,materialNames[gpu.IsAmd && prefs.Materials==2?0:prefs.Materials],
+                    v=>prefs=prefs with {Materials=Array.IndexOf(materialNames,v)},"Restart");
                 LaunchRow("mods","Native mods","Loads DLL and ASI code from both mods folders. Enable only for trusted files.");
                 string mods=prefs.Pick("modsDir",Path.Combine(Preferences.Home,"mods"));
                 ButtonRow("Local mods",mods,"Open mods folder",()=>Reveal(mods));
@@ -365,31 +382,29 @@ public partial class MainWindow
     static readonly string[] RuntimeIds=["D3D12","DLSS","DLSSRR","DLSSLATEWARP","DLSSINT8","Streamline","MFG","FSR","XeSS","SDL3"];
     async void RunTool(string tool)
     {
-        bool driver=tool=="nvprofile";
-        if(!Confirm(driver?"Apply the NVIDIA shader heap setting for BLACK-TEA? This changes the driver profile.":"Install "+tool+" in BLACK-TEA? This downloads the package and may replace existing files in the application folder."))return;
+        if(tool!="nvprofile"){
+            try {
+                CheckIdle();Block(true);
+                if(!RuntimeIds.Contains(tool))throw new IOException("Unknown graphics package.");
+                await InstallPackages([tool]);
+            } catch(Exception error){ShowError(error);}
+            finally{Block(false);}
+            return;
+        }
+        if(!Confirm("Apply the NVIDIA shader heap setting for BLACK-TEA? This changes the driver profile."))return;
         Block(true);
-        try
-        {
+        try {
             CheckIdle();
-            var info=new ProcessStartInfo{WorkingDirectory=Engine.Bin,UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true,RedirectStandardOutput=true};
-            if(driver){info.FileName=Engine.Core;info.ArgumentList.Add("nvprofile");}
-            else
-            {
-                string script=Path.Combine(Engine.Bin,@"scripts\get-runtimes.ps1");
-                if(!RuntimeIds.Contains(tool) || !Engine.Valid(script,"72B85C468DC4A3F493D47729E3F704D41AD5B4A0ABCAD4F61E82AFB0BBA5C3BE"))
-                    throw new IOException("The included runtime installer is missing or has changed.");
-                info.FileName=Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe");
-                foreach(var arg in new[]{"-NoProfile","-NonInteractive","-File",script,"-Destination",Path.TrimEndingDirectorySeparator(Engine.Bin),"-Components",tool})info.ArgumentList.Add(arg);
-            }
-            Status.Text=driver?"Applying driver profile…":"Downloading and verifying "+tool+"…";
+            var info=new ProcessStartInfo(Engine.Core,"nvprofile"){WorkingDirectory=Engine.Bin,UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true,RedirectStandardOutput=true};
+            Status.Text="Applying driver profile…";
             using var process=Process.Start(info)!;
             var output=process.StandardOutput.ReadToEndAsync();var errors=process.StandardError.ReadToEndAsync();
             await process.WaitForExitAsync();
             var folder=Path.Combine(Preferences.Home,"logs");
             Directory.CreateDirectory(folder);
             File.WriteAllText(Path.Combine(folder,$"{DateTime.Now:yyyyMMdd-HHmmss}-setup-{tool}.log"),await output+"\n"+await errors);
-            if(process.ExitCode!=0)throw new IOException(driver && process.ExitCode==2?"The driver requires administrator access. The profile was not applied.":"Setup failed. See Logs for the details.");
-            SyncFeatures();Describe();Status.Text=driver?"Driver profile applied.":tool+" verified in BLACK-TEA.";
+            if(process.ExitCode!=0)throw new IOException(process.ExitCode==2?"The driver requires administrator access. The profile was not applied.":"Setup failed. See Logs for the details.");
+            Status.Text="Driver profile applied.";
         }
         catch(Exception ex){ShowError(ex);}
         finally{Block(false);}

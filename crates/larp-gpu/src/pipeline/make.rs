@@ -370,6 +370,9 @@ pub(crate) struct Pending {
     /// ([`Pending::make`]): the title's creation of it queues it no more
     /// ([`queue`]), the first draw or dispatch with it does.
     warmed: AtomicBool,
+    // A real deferred bind can arrive before the first draw is decoded.
+    // Keep this separate from asked so only actual draws enter history.
+    bind_ahead: AtomicBool,
     /// Draws and dispatches dropped while it was being made: how many, the
     /// first and the last frame ([`note_dropped`]).
     #[cfg(feature = "diagnostics")]
@@ -420,6 +423,7 @@ impl Pending {
             key,
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
+            bind_ahead: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             #[cfg(feature = "diagnostics")]
@@ -441,6 +445,7 @@ impl Pending {
             key: quad_key(&base.key),
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
+            bind_ahead: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             #[cfg(feature = "diagnostics")]
@@ -537,7 +542,7 @@ impl Pending {
             return;
         }
         let is_compute = self.computes();
-        let warming = !is_compute && !keep_preload && self.asked.load(Ordering::Relaxed) == u64::MAX;
+        let warming = !is_compute && !keep_preload && !self.demanded();
         #[cfg(feature = "diagnostics")]
         self.evidence.record_make(is_compute, keep_preload, warming, self.first_request_frame().is_some());
         let expected = if warming { super::manifest::expected(&self.key) } else { None };
@@ -593,7 +598,7 @@ impl Pending {
         let compute = made.is_some() && is_compute;
         let keep = made.is_none() || compute || keep_preload || {
             let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-            let asked = self.asked.load(Ordering::Relaxed) != u64::MAX;
+            let asked = self.demanded();
             if !asked {
                 #[cfg(feature = "diagnostics")]
                 self.evidence.make_kind.store(DropEvidence::UNDECIDED, Ordering::Relaxed);
@@ -694,15 +699,18 @@ impl Pending {
         matches!(self.shaders.as_slice(), [only] if only.stage == "compute")
     }
 
-    /// Releases a passed-over warming pipeline if no draw asked for it
-    /// meanwhile; returns `true` when released.
+    // An in-flight real bind also supersedes a background warm-only request.
+    fn demanded(&self) -> bool {
+        self.asked.load(Ordering::Relaxed) != u64::MAX || self.bind_ahead.load(Ordering::Relaxed)
+    }
+
     fn release_if_unasked(&self) -> bool {
         self.release_unasked(true)
     }
 
     fn release_unasked(&self, warmed: bool) -> bool {
         let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-        let asked = self.asked.load(Ordering::Relaxed) != u64::MAX;
+        let asked = self.demanded();
         if !asked {
             #[cfg(feature = "diagnostics")]
             self.evidence.make_kind.store(DropEvidence::UNDECIDED, Ordering::Relaxed);
@@ -939,6 +947,56 @@ pub(crate) fn peek(p: &Arc<Pending>) -> Option<&HostPipeline> {
     p.made.get().and_then(Option::as_ref)
 }
 
+#[cfg(test)]
+pub(crate) fn check_bind_ahead(p: Pending) {
+    let p=Arc::new(p);
+    assert!(p.is_async_geometry());
+    assert!(p.release_if_unasked());
+    let initial=bind_counts();
+    let started=Instant::now();
+    bind_ahead(&p);
+    bind_ahead(&p);
+    assert_eq!(bind_counts(), [initial[0]+1,initial[1]]);
+    assert_eq!(p.asked.load(Ordering::Relaxed),u64::MAX);
+    until_made(&p,Duration::from_secs(30));
+    assert!(peek(&p).is_some());
+    println!("Warmed mesh published on a worker before first draw in {} us",started.elapsed().as_micros());
+    assert!(ready(&p).is_some());
+    assert_eq!(bind_counts(),[initial[0]+1,initial[1]+1]);
+}
+
+static BIND_AHEAD: AtomicU64 = AtomicU64::new(0);
+static BIND_READY: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn bind_counts() -> [u64;2] {
+    [BIND_AHEAD.load(Ordering::Relaxed), BIND_READY.load(Ordering::Relaxed)]
+}
+
+// Only a previously warmed asynchronous world PSO qualifies. Never make
+// shaders on the recording thread, block for completion or bypass fallback.
+pub(super) fn bind_ahead(p:&Arc<Pending>) {
+    if p.made.get().is_some() || !p.warmed.load(Ordering::Relaxed) || p.demanded()
+        || !p.is_async_geometry() || !workers() || p.bind_ahead.swap(true,Ordering::Relaxed) {
+        return;
+    }
+    BIND_AHEAD.fetch_add(1,Ordering::Relaxed);
+    start(p,REQUESTED);
+}
+
+#[test]
+fn bind_ahead_retains_warmed_results_without_manufacturing_draws() {
+    let p=Arc::new(Pending::new(Vec::new(),None));
+    assert!(!p.demanded());
+    bind_ahead(&p);
+    assert!(!p.demanded());
+    assert!(p.release_if_unasked());
+    bind_ahead(&p);
+    assert!(!p.demanded()); // no depth-tested graphics
+    p.bind_ahead.store(true,Ordering::Relaxed);
+    assert!(!p.release_if_unasked());
+    assert_eq!(p.asked.load(Ordering::Relaxed),u64::MAX);
+}
+
 pub(super) fn unavailable(p: &Pending) -> Result<&HostPipeline, &'static str> {
     // Recheck publication once. Never submit twice, compile inline,
     // block the recording thread, or use another material's pipeline.
@@ -956,6 +1014,9 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         if p.asked.load(Ordering::Relaxed) == u64::MAX {
             let frame = crate::frame::current();
             if p.asked.compare_exchange(u64::MAX, frame, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+                if p.bind_ahead.load(Ordering::Relaxed) && made.is_some() {
+                    BIND_READY.fetch_add(1,Ordering::Relaxed);
+                }
                 if !p.computes() {
                     if p.preload_tier() == TIER_PREDICTED && made.as_ref().is_some_and(|host| host.mesh) {
                         tracing::info!(frame, key = %p.key(), "BLACK-TEA Focus: predicted mesh ready on first use");

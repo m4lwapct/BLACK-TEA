@@ -186,14 +186,19 @@ static class Install {
             if(microsoft&&!HasDesktop){progress(37,"Installing .NET 8 Desktop Runtime");MicrosoftPackage(temp,true);}
             if(microsoft&&!HasVC){progress(44,"Installing Visual C++ x64");MicrosoftPackage(temp,false);}
             if(microsoft&&(!HasDesktop||!HasVC))throw new IOException("Restart Windows and check the Microsoft prerequisites.");
+            string note=null;
             if(graphics.Length>0) {
                 try {Graphics(stage,graphics,progress);}
-                catch(Exception e) {throw new IOException("Graphics setup failed. Retry or uncheck downloads and use Runtime folder. "+e.Message,e);}
+                catch(Exception e) {
+                    // Nothing from an incomplete graphics download enters the payload.
+                    // Existing files remain in place. The launcher can repair packages.
+                    note="Installed without new graphics packages. Open BLACK-TEA and choose Install missing. "+e.Message;
+                }
             }
             Product.CheckIdle();
             var payload=Product.Manifest("release");
             payload.Add(Product.RemoveExe,Build.RemoveHash);
-            foreach(var pair in Runtime)if(File.Exists(Product.Resolve(stage,pair.Key)))payload.Add(pair.Key,pair.Value);
+            if(note==null)foreach(var pair in Runtime)if(File.Exists(Product.Resolve(stage,pair.Key)))payload.Add(pair.Key,pair.Value);
             var undo=new Stack<Action>();
             try {
                 int count=0;
@@ -221,7 +226,7 @@ static class Install {
             progress(98,"Creating shortcuts");
             try {Product.Shortcut(Product.Start,false);Product.Shortcut(Product.Desktop,!desktop);}
             catch(Exception){return "Installed. A shortcut could not be updated. Open BLACK-TEA.exe in the install folder.";}
-            return null;
+            return note;
         }finally {
             if(!preserve && Directory.Exists(temp) && Path.GetDirectoryName(temp)==parent && Path.GetFileName(temp).StartsWith(".tea-"))
                 try {ClearStage(temp);}catch(IOException){}catch(UnauthorizedAccessException){}

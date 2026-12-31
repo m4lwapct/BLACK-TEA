@@ -125,6 +125,86 @@ pub(crate) struct Field {
     pipeline: ID3D12PipelineState,
 }
 
+type Program = (ID3D12RootSignature, ID3D12PipelineState);
+
+// The renderer owns one device per process. A presenter takes exclusive
+// ownership of the prepared texture. Never share a writable UAV between
+// presenters or wait for the worker while recording a frame.
+static PROGRAM: std::sync::OnceLock<(ID3D12Device, Result<Program, String>)> = std::sync::OnceLock::new();
+static INITIAL: std::sync::OnceLock<std::sync::Mutex<Option<(ID3D12Device, Field)>>> = std::sync::OnceLock::new();
+static PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn shared_pipeline(device: &ID3D12Device) -> Result<Program, String> {
+    let (owner, program) = PROGRAM.get_or_init(|| (device.clone(), build_pipeline(device)));
+    if owner == device { program.clone() } else { build_pipeline(device) }
+}
+
+fn build_pipeline(device: &ID3D12Device) -> Result<Program, String> {
+    let range = D3D12_DESCRIPTOR_RANGE {
+        RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
+        NumDescriptors: 1,
+        ..Default::default()
+    };
+    let table = D3D12_ROOT_PARAMETER {
+        ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+        Anonymous: D3D12_ROOT_PARAMETER_0 {
+            DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
+                NumDescriptorRanges: 1,
+                pDescriptorRanges: &range,
+            },
+        },
+        ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+    };
+    let root = host::root_signature_from_params(
+        device,
+        &[host::root_param_constants(0, WORDS), table],
+    )
+    .map_err(|e| format!("field root signature: {e}"))?;
+    let code = host::compile(SOURCE, s!("main"), s!("cs_5_1"))
+        .map_err(|e| format!("field shader: {e}"))?;
+    let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+        pRootSignature: ManuallyDrop::new(Some(root.clone())),
+        CS: D3D12_SHADER_BYTECODE {
+            pShaderBytecode: code.as_ptr().cast(),
+            BytecodeLength: code.len(),
+        },
+        ..Default::default()
+    };
+    // SAFETY: the shader and signature are live for the call.
+    let pipeline = unsafe { device.CreateComputePipelineState(&desc) };
+    drop(ManuallyDrop::into_inner(desc.pRootSignature));
+    let pipeline = pipeline.map_err(|e| format!("field pipeline: {e}"))?;
+
+    Ok((root, pipeline))
+}
+
+pub(super) fn prime(device: &ID3D12Device, window: [u32; 2]) {
+    use std::sync::atomic::Ordering;
+    if INITIAL.get().is_some() || PENDING.swap(true, Ordering::AcqRel) { return; }
+    let device = device.clone();
+    if let Err(error) = std::thread::Builder::new().name("tea-warp-field".into()).spawn(move || {
+        let start = std::time::Instant::now();
+        let initial = field_size(window).and_then(|size| match Field::new(&device, size) {
+            Ok(field) => Some((device, field)),
+            Err(error) => {
+                tracing::warn!(%error, "frame warp: field preparation failed");
+                None
+            }
+        });
+        tracing::info!(ready = initial.is_some(), ms = start.elapsed().as_millis() as u64,
+            "frame warp: background distortion field preparation");
+        let _ = INITIAL.set(std::sync::Mutex::new(initial));
+        PENDING.store(false, Ordering::Release);
+    }) {
+        PENDING.store(false, Ordering::Release);
+        tracing::warn!(%error, "frame warp: field preparation will run on demand");
+    }
+}
+
+pub(crate) fn pending() -> bool {
+    PENDING.load(std::sync::atomic::Ordering::Acquire)
+}
+
 impl Field {
     pub(crate) fn ensure(
         slot: &mut Option<Self>,
@@ -135,7 +215,11 @@ impl Field {
         if slot.as_ref().is_some_and(|field| field.size == size) {
             return Ok(());
         }
-        *slot = Some(Self::new(device, size)?);
+        let prepared = INITIAL.get().and_then(|m| m.lock().unwrap_or_else(|e| e.into_inner()).take());
+        *slot = Some(match prepared {
+            Some((owner, field)) if &owner == device && field.size == size => field,
+            _ => Self::new(device, size)?,
+        });
         Ok(())
     }
 
@@ -165,40 +249,7 @@ impl Field {
             return Err("RGBA16F field sampling or typed stores unsupported".into());
         }
 
-        let range = D3D12_DESCRIPTOR_RANGE {
-            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
-            NumDescriptors: 1,
-            ..Default::default()
-        };
-        let table = D3D12_ROOT_PARAMETER {
-            ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
-            Anonymous: D3D12_ROOT_PARAMETER_0 {
-                DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
-                    NumDescriptorRanges: 1,
-                    pDescriptorRanges: &range,
-                },
-            },
-            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
-        };
-        let root = host::root_signature_from_params(
-            device,
-            &[host::root_param_constants(0, WORDS), table],
-        )
-        .map_err(|e| format!("field root signature: {e}"))?;
-        let code = host::compile(SOURCE, s!("main"), s!("cs_5_1"))
-            .map_err(|e| format!("field shader: {e}"))?;
-        let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
-            pRootSignature: ManuallyDrop::new(Some(root.clone())),
-            CS: D3D12_SHADER_BYTECODE {
-                pShaderBytecode: code.as_ptr().cast(),
-                BytecodeLength: code.len(),
-            },
-            ..Default::default()
-        };
-        // SAFETY: the shader and signature are live for the call.
-        let pipeline = unsafe { device.CreateComputePipelineState(&desc) };
-        drop(ManuallyDrop::into_inner(desc.pRootSignature));
-        let pipeline = pipeline.map_err(|e| format!("field pipeline: {e}"))?;
+        let (root, pipeline) = shared_pipeline(device)?;
 
         let props = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_DEFAULT,

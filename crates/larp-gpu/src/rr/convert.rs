@@ -150,13 +150,17 @@ float surface_match(float4 a, float4 b) {
     return direction * material;
 }
 
-#if SPECULAR == 2
+#if SPECULAR != 0
 // A polished conductor and a coated dielectric can have matching
 // normals and gloss. Use the same linear reflectance as the BRDF.
 // Ignore small variations so a texture on one surface stays smooth.
 float3 decode_f0(float3 encoded) {
+#if SPECULAR == 2
     float3 x2 = encoded * encoded;
     return x2 * (2.0 - x2);
+#else
+    return encoded;
+#endif
 }
 float reflectance_match(float3 center, uint2 p) {
     float3 diff = abs(center - decode_f0(specular_in[p].rgb));
@@ -180,9 +184,15 @@ float resolve_hit(uint2 pixel, uint2 size, uint2 extent) {
     // Avoid fetching and decoding three neighboring material pairs there.
     float hx = hit_in[uint2(next.x,q.y)];
     float hy = hit_in[uint2(q.x,next.y)];
+    // Reject invalid distances before touching the packed normal/gloss
+    // and reflectance views. A diagonal must have two continuous paths.
+    float2 x = hit_term(h, hx, 3.0);
+    float2 y = hit_term(h, hy, 3.0);
+    [branch] if (x.y + y.y == 0.0) return h;
     float hd = hit_in[next];
     [branch] if (hx == h && hy == h && hd == h) return h;
-    float3 weights = float3(3.0,3.0,1.0);
+    float2 diagonal = hit_term(h, hd, min(x.y,y.y) * (1.0/3.0));
+    [branch] if (x.x == 0.0 && y.x == 0.0 && diagonal.x == 0.0) return h;
 #if SHARED_GLOSS
     // Compare each full-resolution pixel with the adjacent pixel
     // across the half-resolution cell boundary, including the corner.
@@ -191,22 +201,17 @@ float resolve_hit(uint2 pixel, uint2 size, uint2 extent) {
     float wx = surface_match(a, surface_at(uint2(adjacent.x, pixel.y)));
     float wy = surface_match(a, surface_at(uint2(pixel.x, adjacent.y)));
     float corner = surface_match(a, surface_at(adjacent));
-#if SPECULAR == 2
+#if SPECULAR != 0
     float3 f0 = decode_f0(specular_in[pixel].rgb);
     wx *= reflectance_match(f0, uint2(adjacent.x, pixel.y));
     wy *= reflectance_match(f0, uint2(pixel.x, adjacent.y));
     corner *= reflectance_match(f0, adjacent);
 #endif
-    weights *= float3(wx, wy, min(corner, min(wx, wy)));
+    x *= wx;
+    y *= wy;
+    diagonal *= min(corner,min(wx,wy));
 #endif
-    // Pixel centers are a quarter of a hit texel from the nearest
-    // sample. Renormalize the 9:3:3:1 weights after edge rejection.
-    float2 x = hit_term(h, hx, weights.x);
-    float2 y = hit_term(h, hy, weights.y);
-    // A diagonal sample cannot reach this pixel across two misses
-    // or two rejected distances. Keep either continuous axial path.
-    if (max(x.y, y.y) == 0.0) weights.z = 0.0;
-    float2 sum = x + y + hit_term(h, hd, weights.z);
+    float2 sum = x + y + diagonal;
     return h + sum.x / (9.0 + sum.y);
 }
 

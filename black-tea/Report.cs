@@ -362,7 +362,9 @@ record Report(int Samples,double Median,double? AtBudget,int Hitches,int Pipelin
                 priorities[key]=alt.FocusName;
             }
             foreach(var (previous,rc) in Enumerable.Range(3,27).Reverse()
-                .Select(i=>("0.7.0-rc."+i,i)).Prepend(("0.8.0",30)))
+                .Select(i=>("0.7.0-rc."+i,i)).Prepend(("0.8.0",30)).Prepend(("0.8.1",31))
+                .Prepend(("0.8.2-rc.1",32)).Prepend(("0.8.2-rc.2",33)).Prepend(("0.8.2-rc.3",34)).Prepend(("0.8.2-rc.4",35))
+                .Concat(Enumerable.Range(5,5).Select(i=>("0.8.2-rc."+i,31+i))))
             foreach(int focus in rc>=12 ? new[]{0,1,2,3,4} : rc is 6 or 7 ? new[]{0,1,2,3} : new[]{0,1,2}) {
                 bool legacy=focus==3 && rc<12;
                 var old=p.Focus(legacy?2:focus);
@@ -382,6 +384,13 @@ record Report(int Samples,double Median,double? AtBudget,int Hitches,int Pipelin
                 try {
                     using var input=new StreamReader(new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete));
                     key=input.ReadLine()??"";
+                    // Prior builds omitted the default reflection mode. Add
+                    // only the missing default, leaving RAW and Enhanced apart.
+                    if(!key.StartsWith($"BLACK-TEA {current} |",StringComparison.Ordinal)
+                       && !key.Contains(" reflections",StringComparison.Ordinal)) {
+                        int focus=key.IndexOf(" | Focus ",StringComparison.Ordinal);
+                        key=key.Insert(focus<0?key.Length:focus," | Game reflections");
+                    }
                     // Before RC15 Sync meant the no-tearing flag. VSync was
                     // already part of the launch profile fingerprint.
                     if(!key.StartsWith($"BLACK-TEA {current} |",StringComparison.Ordinal) &&

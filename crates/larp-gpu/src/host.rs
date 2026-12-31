@@ -287,6 +287,7 @@ unsafe impl Sync for Host {}
 /// texture (a device hang).
 static RETIRED: Mutex<Vec<(u64, Retired)>> = Mutex::new(Vec::new());
 /// Submissions started and finished (waited for).
+pub(crate) static PREPARE_DEVICE: OnceLock<String> = OnceLock::new();
 static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -1325,10 +1326,22 @@ pub(crate) fn removal_context() -> String {
 /// where it finds the removal, [`Host::relay_land`]); not waited for if
 /// another thread holds the line.
 pub(crate) fn log_removal_context() {
-    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if SAID.swap(true, Ordering::Relaxed) {
-        return;
-    }
+    // Also cover allocator, prelude, present and descriptor failures. The
+    // old wait/landing-only reports missed removals detected while recording.
+    // Finish printing DRED before a racing failure can exit the process.
+    static CAPTURE: OnceLock<()> = OnceLock::new();
+    CAPTURE.get_or_init(|| {
+        if let Some(h) = host() {
+            let [ordered, blocked, batches] = crate::rt::guard_counts();
+            let [primary, heaps] = crate::rt::empty_skip_counts();
+            tracing::error!("BLACK-TEA GPU fault frame={} empty_primary={primary} empty_heap={heaps} ordered_tlas={ordered} blocked_tlas={blocked} amd_build_batches={batches} paired_batches={}",
+                crate::frame::current(), crate::paired::total());
+            let data = h.removal_data(&[]);
+            tracing::error!("BLACK-TEA DRED{data}");
+        }
+    });
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if SAID.swap(true, Ordering::Relaxed) { return; }
     tracing::error!("device removal: {}", removal_context());
     let line = match LINE.try_lock() {
         Ok(line) => line,
@@ -2447,9 +2460,17 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
         let rx_9000 = larp_shader::emit::set_host_rx_9000(desc.VendorId, desc.DeviceId);
         if amd {
             crate::pipeline::set_glass_safe_device(desc.DeviceId);
+            tracing::info!(markers = dred_on(), hardware_dred = dred_hw_on(),
+                empty_guard = rdna2, binding_plan = std::env::var("BLACK_TEA_BIND_PLAN").as_deref() == Ok("1"),
+                native_mesh = std::env::var("BLACK_TEA_NATIVE_MESH").as_deref() == Ok("1"),
+                "BLACK-TEA Radeon DXR guard: ordered bindings, synchronized build inputs, separate helper submissions");
         }
         let description = String::from_utf16_lossy(&desc.Description);
         let name = description.trim_end_matches('\0');
+        if let Ok(driver) = selected.CheckInterfaceSupport(&IDXGIDevice::IID) {
+            let _ = PREPARE_DEVICE.set(format!("{:04x}-{:04x}-{:x}-{:08x}{:08x}",
+                desc.VendorId, desc.DeviceId, driver, desc.AdapterLuid.HighPart, desc.AdapterLuid.LowPart));
+        }
         let shadow_od = crate::shader_replace::needs_shadow_od(desc.VendorId, on_wine(), name, || {
             selected.CheckInterfaceSupport(&IDXGIDevice::IID).ok().map(|v| v as u64)
         });
@@ -2812,7 +2833,7 @@ pub(crate) struct HostList {
     /// The texts of the markers `note_op` and `note_program` set, in order
     /// (for device-removed data without marker texts), with the host GPU
     /// range a copy reads.
-    notes: Mutex<Vec<Note>>,
+    notes: gpu_fault::Notes,
     /// With `LARP_GPU_TIMING`: a GPU timestamp before each noted command
     /// and at the end, and where they are read back.
     #[cfg(feature = "diagnostics")]
@@ -2896,6 +2917,7 @@ pub(crate) const STAMPS: u32 = 4096;
 
 /// A marker's text and the host range its command reads.
 type Note = (String, Option<(u64, u64)>);
+mod gpu_fault;
 
 /// What a title list submitted holds beside its host list
 /// (`crate::list`'s `taking`).
@@ -8246,7 +8268,12 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             crate::passes::watch(&list);
             let list7 = list.cast::<ID3D12GraphicsCommandList7>()?;
+            let key = list.as_raw() as usize;
+            if dred_on() {
+                name(&list, || format!("BLACK-TEA {} list {key:#x}", if is_compute { "compute" } else { "direct" }));
+            }
             Ok(HostList {
+                notes: gpu_fault::register(key),
                 rate: Default::default(),
                 list,
                 list7,
@@ -8290,7 +8317,6 @@ impl Host {
                 _alive: Counted::new(),
                 queries: crate::query::OnList::default(),
                 zones: crate::cardzones::OnList::default(),
-                notes: Mutex::default(),
                 #[cfg(feature = "diagnostics")]
                 stamps: OnceLock::new(),
                 #[cfg(feature = "diagnostics")]
@@ -8409,6 +8435,9 @@ impl Host {
         let Some(small) = self.small_list_for(compute) else {
             fail(format_args!("no host list for the submission prelude"));
         };
+        if dred_on() {
+            name(&small.1, || format!("BLACK-TEA prelude queue={queue} steps={}", prelude.len()));
+        }
         Self::record_prelude(&small.1, prelude, None);
         SubmissionTail::Prelude(compute, small)
     }
@@ -8521,7 +8550,7 @@ impl Host {
                     to: &send.copy.buffer,
                     from: &send.upload,
                     offset: send.offset,
-                    at: 0,
+                    at: send.at,
                     len: send.len,
                 })
                 .collect();
@@ -8563,7 +8592,7 @@ impl Host {
                 order_uav_inputs(&list, owned.iter().map(|send| &send.copy.buffer));
                 // In the order they were made: a later one holds later bytes.
                 for send in &owned {
-                    list.CopyBufferRegion(&send.copy.buffer, 0, &send.upload, send.offset, send.len);
+                    list.CopyBufferRegion(&send.copy.buffer, send.at, &send.upload, send.offset, send.len);
                 }
                 if !ahead {
                     // Coalesced into the submission's `ExecuteCommandLists` batch:
@@ -8976,9 +9005,7 @@ impl Host {
     fn texture_drain(&self, number: u64, drained: crate::texevents::Drained, coalesce: Option<&mut PreludeSends>) {
         // Slots showing a texture whose memory was released keep it for
         // the lists that may still read them (`crate::texevents::linger`).
-        for (handle, hosted) in drained.unbind {
-            crate::texevents::linger(handle, hosted, number);
-        }
+        crate::texevents::linger(drained.unbind, number);
         // Each texture moves once to the copy state and once out of it.
         // A texture with no host copy has no work to record.
         let mut seen = FastSet::default();
@@ -11574,7 +11601,18 @@ impl Host {
         // Coalesce pre-submission `GRAPHICS` helper lists into the submission's
         // `ExecuteCommandLists` batch when submitting title work asynchronously
         // on `GRAPHICS` (never mix helper sends into `execute_own` present copies).
-        let mut prelude_sends = (late && !own && queue == crate::queues::GRAPHICS && coalesce_sends()).then(PreludeSends::default);
+        // Preserve the helper submission boundary for Radeon RT consumers
+        // and producers. A coalesced ExecuteCommandLists batch can overlap
+        // the tail of the upload list with the first title operations.
+        let radeon_rt = larp_shader::emit::host_is_amd() && runs.iter().any(|r|
+            r.rt_read.load(Ordering::Relaxed) || r.rt_write.load(Ordering::Relaxed));
+        if radeon_rt && dred_hw_on() {
+            trail(|| format!("AMD DXR prepare submission={this_submission} queue={queue} frame={} lists={} readers={} writers={}",
+                crate::frame::current(), runs.len(),
+                runs.iter().filter(|r| r.rt_read.load(Ordering::Relaxed)).count(),
+                runs.iter().filter(|r| r.rt_write.load(Ordering::Relaxed)).count()));
+        }
+        let mut prelude_sends = (late && !own && !radeon_rt && queue == crate::queues::GRAPHICS && coalesce_sends()).then(PreludeSends::default);
         // Uploads into title texture objects at the title's events
         // (`crate::texevents`, the video planes): on the queue ahead of
         // every list of this submission.
@@ -11606,7 +11644,7 @@ impl Host {
         let mut prelude = SUBMIT_PRELUDE.take();
         prelude.clear();
         let mut title_tail: Option<&HostList> = None;
-        let fold_barriers = !own && !dred_on();
+        let fold_barriers = !own && !radeon_rt && !dred_on();
         #[cfg(feature = "diagnostics")]
         let fold_barriers =
             fold_barriers && firsts.is_none() && crate::capture::folder().is_none() && !crate::passrec::on();
@@ -12047,6 +12085,10 @@ impl Host {
                 // Skipping this wait on `own` lets a 0.05 ms Present finish and
                 // reset/free copy-queue allocators & buffers mid-DMA (0x887A0006).
                 self.behind_copies(queue);
+                if dred_on() && larp_shader::emit::host_is_amd() {
+                    gpu_fault::sending(this_submission, queue, lists.iter().map(|l|
+                        l.as_ref().map_or(0, |l| l.as_raw() as usize)));
+                }
                 let sent = self.send_groups(&mut submitted, queue, &lists, &ends);
                 if sent.is_ok() && queue == crate::queues::COMPUTE && !lists.is_empty() {
                     crate::drive::compute_batch();
@@ -12390,8 +12432,12 @@ impl Host {
                             text.push_str(&format!("; {what}: {}", names.join(", ")));
                         }
                     }
-                    text.push_str(&crate::shadow::near(va));
-                    text.push_str(&crate::descriptor::host::near_heaps(va));
+                    // On the generic failure path the caller can hold the shadow
+                    // or descriptor lock. DRED's own allocation names are safe.
+                    if !runs.is_empty() {
+                        text.push_str(&crate::shadow::near(va));
+                        text.push_str(&crate::descriptor::host::near_heaps(va));
+                    }
                 }
                 Ok(_) if dred_hw_on() => text.push_str("; no page fault recorded"),
                 Err(e) if dred_hw_on() => text.push_str(&format!("; no page-fault data ({e})")),
@@ -12413,13 +12459,19 @@ impl Host {
             // Every list's progress (commands done of those recorded), in
             // the runtime's order, by its place in `runs`.
             let mut progress = Vec::new();
+            let mut evidence = gpu_fault::Progress::default();
             let mut stopped = 0;
             let mut node = crumbs.pHeadAutoBreadcrumbNode;
             while let Some(p) = node.as_ref() {
                 let done = p.pLastBreadcrumbValue.as_ref().copied().unwrap_or(0);
                 let ours = p.pCommandList.as_ref().map(|l| l.as_raw());
+                evidence.add(ours.map_or(0, |v| v as usize), p.pLastBreadcrumbValue.as_ref().copied(), p.BreadcrumbCount);
                 let index = runs.iter().position(|r| Some(r.list.as_raw()) == ours);
-                let list = index.map_or_else(|| "another list".to_owned(), |i| format!("list {i}"));
+                let list = index.map_or_else(|| {
+                    if !p.pCommandListDebugNameW.is_null() {
+                        p.pCommandListDebugNameW.to_string().unwrap_or_default()
+                    } else { format!("list {:#x}", ours.map_or(0, |v| v as usize)) }
+                }, |i| format!("list {i}"));
                 progress.push(format!("{list} {done}/{}", p.BreadcrumbCount));
                 stopped += usize::from(done < p.BreadcrumbCount);
                 node = p.pNext;
@@ -12429,6 +12481,7 @@ impl Host {
                     "; DRED returned no command lists. The failing operation is unknown.",
                 );
             } else {
+                text.push_str(&evidence.summary());
                 text.push_str(&format!("; breadcrumbs (commands done/recorded): {}", progress.join(", ")));
                 if stopped == 0 {
                     text.push_str(
@@ -12440,6 +12493,13 @@ impl Host {
             while let Some(p) = plain.as_ref() {
                 let done = p.pLastBreadcrumbValue.as_ref().copied().unwrap_or(0);
                 if done < p.BreadcrumbCount && !p.pCommandHistory.is_null() {
+                    // DRED stores a bounded history. A wrapped list cannot be
+                    // correlated by ordinal without the discarded markers.
+                    if p.BreadcrumbCount > 65536 {
+                        text.push_str(&format!("; wrapped command history {done}/{}; no shader attribution", p.BreadcrumbCount));
+                        plain = p.pNext;
+                        continue;
+                    }
                     let history =
                         std::slice::from_raw_parts(p.pCommandHistory, p.BreadcrumbCount as usize);
                     text.push_str(&format!(
@@ -12449,22 +12509,18 @@ impl Host {
                     ));
                     let list = p.pCommandList.as_ref().map(|l| l.as_raw());
                     let run = runs.iter().find(|r| Some(r.list.as_raw()) == list);
-                    // The k-th marker command is the k-th note.
-                    let markers: Vec<(u32, String)> = run.map_or_else(Vec::new, |r| {
-                        let notes = r.notes.lock().unwrap_or_else(|e| e.into_inner());
-                        history
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, op)| **op == D3D12_AUTO_BREADCRUMB_OP_SETMARKER)
-                            .zip(notes.iter())
-                            .map(|((at, _), (note, range))| {
-                                let place = fault_va.zip(*range).map(|(va, r)| fault_in(va, r));
-                                (at as u32, format!("{note}{}", place.unwrap_or_default()))
-                            })
-                            .collect()
+                    let key = list.map_or(0, |p| p as usize);
+                    text.push_str(&format!(" list={key:#x}"));
+                    let notes = run.map(|r| r.notes.clone()).or_else(|| gpu_fault::lookup(key));
+                    let markers = notes.as_ref().and_then(|n| {
+                        let guard = n.try_lock().ok()?;
+                        gpu_fault::correlate(history, &guard, fault_va)
                     });
+                    if markers.is_none() {
+                        text.push_str("; marker attribution unavailable");
+                    }
                     if done > 0 {
-                        text.push_str(&in_flight(history, &markers, done as usize));
+                        text.push_str(&in_flight(history, markers.as_deref().unwrap_or_default(), done as usize));
                     } else if let Some(r) = run {
                         let pipelines = r.pipelines.lock().unwrap_or_else(|e| e.into_inner());
                         text.push_str(&format!(", its pipelines {pipelines:?}"));
@@ -12646,6 +12702,7 @@ impl Host {
 
 impl Drop for HostList {
     fn drop(&mut self) {
+        gpu_fault::unregister(self.list.as_raw() as usize);
         self.finish_pending_close();
         return_card_constants(&self.card_constants);
     }
@@ -13560,6 +13617,15 @@ impl HostList {
     pub(crate) fn note_program(&self, what: impl FnOnce() -> String) {
         if dred_on() {
             self.marker(what(), None);
+        }
+    }
+
+    /// Label internal work too. A prelude, decoder or FSR pass has no
+    /// translated draw from which to recover a program name.
+    #[inline]
+    pub(crate) fn gpu_stage(&self, label: impl FnOnce() -> String) {
+        if dred_on() {
+            self.marker(label(), None);
         }
     }
 
@@ -15967,9 +16033,15 @@ impl Meter {
                 let (shader_hits, shader_misses) = crate::shader_cache::stats();
                 let [native_mesh, native_vertex, native_compute, general_binds] = crate::draw::binding_counts();
                 let native_detail = crate::sharpen::native_dispatches();
+                let [rt_extra_reuse, rt_triangles, rt_distant_reuse, rt_decode_bytes, rt_decode_saved] =
+                    crate::rt::geometry_stats();
+                let [mip_dispatches, mip_bytes, mip_barrier_calls_saved] = crate::detile_gpu::upload_stats();
+                let [bind_ahead,bind_ready] = crate::pipeline::bind_counts();
                 tracing::info!(
-                    native_mesh, native_vertex, native_compute, general_binds, native_detail,
+                    native_mesh, native_vertex, native_compute, general_binds, native_detail, bind_ahead, bind_ready,
+                    mip_dispatches, mip_bytes, mip_barrier_calls_saved,
                     paired_batches = crate::paired::total(),
+                    rt_extra_reuse, rt_triangles, rt_distant_reuse, rt_decode_bytes, rt_decode_saved,
                     paired_runs = crate::paired::runs(), protected_batches = crate::paired::protected(),
                     scaled_batches = crate::paired::scaled(),
                     shader_hits, shader_misses, retained_stages = crate::draw::retained_stage_hits(),
@@ -16059,6 +16131,7 @@ impl Meter {
                     watch_ms = format_args!("{:.1}", h_us[HITCH_PREP_WATCH] as f64 / 1e3),
                     lists_ms = format_args!("{:.1}", h_us[HITCH_PREP_LISTS] as f64 / 1e3),
                     uploads_ms = format_args!("{:.1}", h_us[HITCH_PREP_UPLOADS] as f64 / 1e3),
+                    texture_ms = format_args!("{:.1}", h_us[HITCH_TEXTURE_SEND] as f64 / 1e3),
                     tail_ms = format_args!("{:.1}", h_us[HITCH_PREP_TAIL] as f64 / 1e3),
                     thin_wait_ms = format_args!("{:.1}", h_us[HITCH_THIN_WAIT] as f64 / 1e3),
                     thin_inline_ms = format_args!("{:.1}", h_us[HITCH_INLINE] as f64 / 1e3),
@@ -16858,7 +16931,7 @@ impl Host {
                 Flags: swap_chain_flags().0 as u32,
                 ..Default::default()
             };
-            crate::framewarp::warm_present(&self.device);
+            crate::framewarp::warm_present(&self.device, [width, height]);
             let swap_chain = if let Some(intel) =
                 crate::xefg::swap_chain(&factory, &self.device, &self.queues[crate::queues::GRAPHICS], hwnd, &desc)
             {

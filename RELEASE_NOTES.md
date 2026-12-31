@@ -1,3 +1,55 @@
+## BLACK-TEA 0.8.5 · Windows x64
+
+[Windows installer](https://github.com/m4lwapct/BLACK-TEA/releases/download/v0.8.5/BLACK-TEA-Setup-x64.exe) · [Portable ZIP](https://github.com/m4lwapct/BLACK-TEA/releases/download/v0.8.5/BLACK-TEA-0.8.5-Win64.zip) · [SHA256 checksums](https://github.com/m4lwapct/BLACK-TEA/releases/download/v0.8.5/SHA256SUMS.txt)
+
+- Choose **Auto**, **Series S**, **Series X** or **PS5 PRO+RT** under Launch → Quick settings → Console profile. Manual choices persist across changes to Play style and PC presets.
+- **PS5 PRO+RT** uses the Series X renderer with up to 16× anisotropic filtering on eligible surfaces. It keeps your Scene ray tracing setting. It requires the same Xbox files and does not run PlayStation builds or PSSR.
+- Graphics and Ultra improve texture filtering on angled surfaces. HDR noise reduction skips work on high-contrast edges. Texture transfers are batched and small buffers are separated under VRAM pressure.
+- The launcher provides independent noise reduction and VRS controls. DLSS 5 model resolution and pass count are separate from frame generation.
+
+Windows x64. Game files and optional graphics runtimes are distributed separately. Radeon support remains experimental.
+
+## BLACK-TEA 0.8.2-rc.5 · Local test build
+
+This build continues rc.4 with its existing shader translator, rendering priorities, shadow settings and material programs.
+
+- Upscaling & FG now offers separate VRS and noise controls. VRS Auto follows FPS priority. Tier 2, viewport, history, coverage and material checks still apply.
+- Balanced and Strong filter low-contrast luminance variations. Original keeps the rc.4 kernels and phase count. DLSS queries use at least 16 jitter phases with filtering enabled, or 32 when Ray Reconstruction is requested. FSR retains its own jitter and sharpening. The optional FSR output filter requires a compatible HDR target.
+- Buffer uploads in Engine & HUD use the available VRAM budget. Matching object writes can send only the modified interval. Discard, ambiguous ranges and first use still upload the entire object. Queued restores the earlier upload policy.
+- The renderer caches texture copy layouts and batches texture release checks. Asset resolution, shadow quality and draw distance are unchanged.
+- The partial-update and phase-count policies were inspired by the [Clancy release notes](https://github.com/ka1qux/clancy-larp/releases). The changes here use this branch's own rendering and synchronization code. No performance numbers from other projects are assumed.
+
+## BLACK-TEA 0.8.2-rc.4 · Private rendering test
+
+- FPS mode keeps native shading at full rate during the first eight continuous reconstruction frames. Eligible high-resolution upscaling needs 64 frames. Smaller viewports, unknown sizes and interrupted history stay at full rate.
+- Native HDR detail shares luminance differences between adjacent pixels. A low-contrast filter suppresses noise without a second full-screen pass. Scaled DLSS with Ray Reconstruction now uses the same narrow-edge protection as scaled Super Resolution.
+- Reflection distance reconstruction rejects diagonal hits across a missing side and checks material edges on linear F0 inputs. This requires compatible Ray Reconstruction guides. Water settings above the PC catalog remain intact.
+- Deferred command recording can schedule a previously warmed geometry pipeline at bind time. Logs count requests and pipelines already available on first draw. No extra wait is imposed on the draw.
+- The session header records Game, Enhanced or RAW explicitly. The first settings apply reports actual launch overrides. Water reflection texture dimensions and the temporal ray grid can differ.
+
+For an in-game comparison, keep the same output, reconstruction, frame generation and render priority. Try Enhanced in a separate run. A new build can require a first pipeline warm-up. No cache cleanup is required.
+
+## BLACK-TEA 0.8.2-rc.3 · Private graphics and setup test
+
+**Launcher hotfix** — Startup runtime checks now update the Play screen through the window dispatcher. Closing the window or changing the selected packages invalidates pending results.
+
+This is a local test build. Install in a separate folder. Keep your normal game profile and leave GPU crash diagnostics enabled under Stability. For the first run use the same scene, frame generator, resolution and FPS focus as the failing session. Avoid changing options during that run.
+
+- Play groups resolution, upscaling quality, frame generation and render priority. Find additional controls under RTX options and Saves & cache.
+- Install missing checks packages for the current GPU and profile. Installed compatible publisher-signed libraries can be reused. Optional graphics download failures during Setup can be retried in the launcher.
+- Fast is the default for unspecified offline preparation. Balanced remembers successful compute checks for the same adapter, driver, source and translated code. Full always rechecks. Initial gameplay can still compile pipelines.
+- Frame Warp prepares its first DLSS-G distortion field on a worker. Slow recording, tagging, options and status queries have separate timing. Reduce latency is an optional profile.
+- Enhanced mode retains filtering at higher reflection quality. RAW uses the same detail settings with the spatial filter disabled. Both require a restart.
+
+- RX 6000 uses the standard root binding path for all profiles in this test build. The in-game resolution, frame generation and RT settings are unchanged. Performance may differ.
+- RDNA2 skips primary gather with an unresolved acceleration structure and heap-based ray queries when the heap has no published top level. These temporary skips may affect the first frames. The crash report counts both cases.
+- Recent AMD submission IDs are correlated with DRED counts. A list at zero has no observed progress. The listed shader labels describe recorded work only. This build is for investigating device hangs and has not been validated on the affected cards.
+- Radeon direct ray queries now select a top-level structure already submitted or recorded earlier on the same command list. Unordered first builds are skipped. The renderer keeps outstanding generations alive.
+- Radeon RT submissions keep the helper list boundary. The renderer orders pending transitions before DXR work and FSR dispatches, and adds a barrier between compute preparation and AMD acceleration structure builds.
+- On Radeon, GPU crash diagnostics adds command markers for translated programs, ray tracing stages and FSR. This can affect timing. DRED is collected even when loss is detected while opening a submission prelude. Driver support determines what evidence is available.
+- On GPU failure the launcher writes a local .gpu-crash.txt summary next to the original session log. Open Diagnostics > Open GPU report folder. Review the report and matching play log for personal paths before sharing them. Nothing is uploaded automatically.
+- If the game exits without a summary, keep the matching play log. The last observed GPU operation is a clue, not definitive proof of the fault.
+
 ## BLACK-TEA 0.8.1 · Windows x64
 
 - **NVIDIA** · Changes to HDR sharpening reduce repeated texture reads. The Native Mesh encoder handles more material layouts, with a fallback for other layouts.

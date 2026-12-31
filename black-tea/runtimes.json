@@ -1,0 +1,267 @@
+{
+  "D3D12": {
+    "Folder": "D3D12",
+    "Url": "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg",
+    "Archive": "70489669C2BBEAF318B62D72B0AC3E753D521387BFC848C9763791C4E920BFCC",
+    "Signer": "Microsoft Corporation",
+    "Files": [
+      {
+        "Name": "D3D12Core.dll",
+        "Hash": "70A6D47D335B4A15180544C01A35B84474522A369DC582D85FE057313A3AEAA0",
+        "Source": "build/native/bin/x64/D3D12Core.dll"
+      },
+      {
+        "Name": "LICENSE.txt",
+        "Hash": "C30B054818F141F016901BBB6260069BED3BDB0EE30BBAD52F389258EC1A50AF",
+        "Source": "LICENSE.txt"
+      },
+      {
+        "Name": "LICENSE-CODE.txt",
+        "Hash": "903DF5512F7D02609FED0C780A9B704F5A3EEB6E4D84EBE42A29845C81899A3C",
+        "Source": "LICENSE-CODE.txt"
+      }
+    ]
+  },
+  "DLSS": {
+    "Folder": "dlss",
+    "Url": "https://github.com/NVIDIA/DLSS/raw/9981c6350dc58c0ce21f024fd65e31e851c31689",
+    "Archive": "",
+    "Signer": "NVIDIA Corporation",
+    "Files": [
+      {
+        "Name": "nvngx_dlss.dll",
+        "Hash": "D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E",
+        "Source": "lib/Windows_x86_64/rel/nvngx_dlss.dll"
+      },
+      {
+        "Name": "LICENSE.txt",
+        "Hash": "D4216E39EBEF5F9B50A6712EBB37BEEB5379862A67733A9999C651F21592AAF0",
+        "Source": "LICENSE.txt"
+      }
+    ]
+  },
+  "DLSSRR": {
+    "Folder": "dlss",
+    "Url": "https://github.com/NVIDIA/DLSS/raw/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel",
+    "Archive": "",
+    "Signer": "NVIDIA Corporation",
+    "Files": [
+      {
+        "Name": "nvngx_dlssd.dll",
+        "Hash": "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee",
+        "Source": "nvngx_dlssd.dll"
+      }
+    ]
+  },
+  "DLSSLATEWARP": {
+    "Folder": "dlss",
+    "Url": "https://github.com/skuza-oss/vodka-runtimes/releases/download/latewarp-310.7",
+    "Archive": "",
+    "Signer": "NVIDIA Corporation",
+    "Files": [
+      {
+        "Name": "nvngx_latewarp.dll",
+        "Hash": "4cd075c1602458f731480db39c8c84965fb15c36e77c5ecc3304a6c199a893d2",
+        "Source": "nvngx_latewarp.dll"
+      }
+    ]
+  },
+  "DLSSINT8": {
+    "Folder": "dlss-int8",
+    "Url": "https://github.com/sdli1995/dlssg_for_sm86/releases/download/0.4.3-bugfix2/dlssg-release-0.4.3-bugfix2-x64.zip",
+    "Archive": "032735c063d372d52961ca4583d449fa2f800be74d5d6373da3ee9b574bc0860",
+    "Signer": "",
+    "Files": [
+      {
+        "Name": "dlssg_sm86.dll",
+        "Hash": "898190fe1521027cd6b3a2a881a2558a993be7dbf9c94ec90c6128e36f634a56",
+        "Source": "version.dll"
+      },
+      {
+        "Name": "dlssg_sm86/backend/sm86_backend.dll",
+        "Hash": "2e73ff16db16cf75bd9aecfdbe918520c112db4595572602bab0be311e472fdb",
+        "Source": "dlssg_sm86/backend/sm86_backend.dll"
+      },
+      {
+        "Name": "dlssg_sm86/kernels/fg_kernels.dll",
+        "Hash": "1b98a185873edefbfac0fbc2874b1da85289b84c963d340f87c7cc5e7eaff7b3",
+        "Source": "dlssg_sm86/kernels/fg_kernels.dll"
+      },
+      {
+        "Name": "dlssg_sm86/runtime/nvngx_dlssg.dll",
+        "Hash": "cadee1aa6db3907babdc3285da2aebc4553d92b89c38ba3eae8abd8bba1bea72",
+        "Source": "dlssg_sm86/runtime/nvngx_dlssg.dll"
+      },
+      {
+        "Name": "dlssg_sm86/sr/nvngx_dlss.dll",
+        "Hash": "858ccff96360c3098db9264cd6f13d04a027e09b6ce7ad5bbc297570e824b4f2",
+        "Source": "dlssg_sm86/sr/nvngx_dlss.dll"
+      },
+      {
+        "Name": "dlssg_sm86/sr/sr_kernels.dll",
+        "Hash": "da77fb2ee39137145545511b68a179c85942b32615ddc615dcc4807a9c48801c",
+        "Source": "dlssg_sm86/sr/sr_kernels.dll"
+      },
+      {
+        "Name": "dlssg_sm86/rr/nvngx_dlssd.dll",
+        "Hash": "8be37e0da7a04852a84e45315f7d231ca59a3c3c71f6b4ea9680e883966b3cbf",
+        "Source": "dlssg_sm86/rr/nvngx_dlssd.dll"
+      },
+      {
+        "Name": "dlssg_sm86/rr/rr_kernels.dll",
+        "Hash": "66450c1e516c8341323adb95eb4b872b8165ee6bec0edc0c7919368c94d4cc7a",
+        "Source": "dlssg_sm86/rr/rr_kernels.dll"
+      },
+      {
+        "Name": "THIRD_PARTY_NOTICES.txt",
+        "Hash": "4963071aad4988b4b2323a35eb36ae0fbb23faba3d50be03cf0d85313f5206b9",
+        "Source": "THIRD_PARTY_NOTICES.txt"
+      }
+    ]
+  },
+  "Streamline": {
+    "Folder": "streamline",
+    "Url": "https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip",
+    "Archive": "32041E51DB0CAB709A271B72A352281B690C2ABBD669A827809401A5DD23956B",
+    "Signer": "NVIDIA Corporation",
+    "Files": [
+      {
+        "Name": "sl.interposer.dll",
+        "Hash": "B1D7395AEBD7B9722841D64DCF7433680020B6A8E421F851C16D5BA0C2182EDF",
+        "Source": "bin/x64/sl.interposer.dll"
+      },
+      {
+        "Name": "sl.common.dll",
+        "Hash": "38EEA3B4209AFC455636EA372B5933D65FCC13BECEC6C84D101DCFC4D8648F75",
+        "Source": "bin/x64/sl.common.dll"
+      },
+      {
+        "Name": "sl.dlss_g.dll",
+        "Hash": "3ED9538DF724993BEA8A050195A6A78B9C8C8A566D5B05ADE477AAB3C390E90F",
+        "Source": "bin/x64/sl.dlss_g.dll"
+      },
+      {
+        "Name": "sl.reflex.dll",
+        "Hash": "443577E869352436FF7EC8F4D9C90418D3E95368436CE219261E0F4F07A38122",
+        "Source": "bin/x64/sl.reflex.dll"
+      },
+      {
+        "Name": "sl.pcl.dll",
+        "Hash": "5698C38E722318681F215C9FE68E45B9BEDD51378ACC699D8EEE26E961E57770",
+        "Source": "bin/x64/sl.pcl.dll"
+      },
+      {
+        "Name": "nvngx_dlssg.dll",
+        "Hash": "8D59D49B36410DD6B62FEF2503A5871D347415BD85D943FA0848563A95DD50C7",
+        "Source": "bin/x64/nvngx_dlssg.dll"
+      },
+      {
+        "Name": "license.txt",
+        "Hash": "7B6F23E7D6F3AD6292F9308D2B42CDC3D82AE4E9B2ABB55F230279D83BEDD43D",
+        "Source": "license.txt"
+      },
+      {
+        "Name": "3rd-party-licenses.md",
+        "Hash": "CB251639994465F31D2178C16ACEDF1FF4F9CEF1C370A09782ED36D4C86C1DCA",
+        "Source": "3rd-party-licenses.md"
+      },
+      {
+        "Name": "nvngx_dlss.license.txt",
+        "Hash": "3027F23CA5A46DD9CB8183FBD522983A86F64D7DAAC5982912BF9F214671F294",
+        "Source": "bin/x64/nvngx_dlss.license.txt"
+      },
+      {
+        "Name": "reflex.license.txt",
+        "Hash": "EBF83C07FB3B2939908C3795D887AFDE3161C89A28BA391724EFC784CE1BDABE",
+        "Source": "bin/x64/reflex.license.txt"
+      }
+    ]
+  },
+  "MFG": {
+    "Folder": "mfg",
+    "Url": "https://github.com/dashdogy/MFG-Unlocker/releases/download/v1.8.1/MFGUnlocker-v1.8.1.zip",
+    "Archive": "76C935760981F9870F63D5D0295AE75D4EEB69C97CCC6BDFC32FCDFAB414FD1A",
+    "Signer": "",
+    "Files": [
+      {
+        "Name": "MFGUnlocker.dll",
+        "Hash": "9E2173A119684B0352F3390CD762905239FFCC23AD52B1011949700C5D1E8FA7",
+        "Source": "MFGUnlocker.dll"
+      }
+    ]
+  },
+  "FSR": {
+    "Folder": "fsr",
+    "Url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX",
+    "Archive": "",
+    "Signer": "Advanced Micro Devices",
+    "Files": [
+      {
+        "Name": "amd_fidelityfx_loader_dx12.dll",
+        "Hash": "E2191D3C0828BE45EB8AFFD4E3EC0378F2293ADC345B772A7170EDCF3B021ECB",
+        "Source": "signedbin/amd_fidelityfx_loader_dx12.dll"
+      },
+      {
+        "Name": "amd_fidelityfx_upscaler_dx12.dll",
+        "Hash": "AAD4FCCCCB29084A655F9A4F9F613BD22C8C03FB4A0F8840148CC6543B4CCACE",
+        "Source": "signedbin/amd_fidelityfx_upscaler_dx12.dll"
+      },
+      {
+        "Name": "amd_fidelityfx_framegeneration_dx12.dll",
+        "Hash": "E6843252F58B0341A0D80F6A20BC0D840643EE95BC48C22CAC08745344577BB6",
+        "Source": "signedbin/amd_fidelityfx_framegeneration_dx12.dll"
+      },
+      {
+        "Name": "LICENSE.md",
+        "Hash": "32357259B965D6A8001E9E508BA60EDA6034027C5923A7D226FFBAFF813C2BFB",
+        "Source": "docs/license.md"
+      }
+    ]
+  },
+  "XeSS": {
+    "Folder": "xess",
+    "Url": "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip",
+    "Archive": "88B8A373F30E33F3558A77A93E634F11B8132FC3047EA1A8EDEEAD32B8471990",
+    "Signer": "Intel Corporation",
+    "Files": [
+      {
+        "Name": "libxess.dll",
+        "Hash": "251659DD84A3E84DE67C886A4186E01F3ECA49B00641906FE38BB6B807E5D5B7",
+        "Source": "bin/libxess.dll"
+      },
+      {
+        "Name": "libxess_fg.dll",
+        "Hash": "EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27",
+        "Source": "bin/libxess_fg.dll"
+      },
+      {
+        "Name": "libxell.dll",
+        "Hash": "D2030DCD694FDA8F2EC7E044B13E6DB8F0B56D4BA9113A5EFAD334E3F3DED8C7",
+        "Source": "bin/libxell.dll"
+      },
+      {
+        "Name": "LICENSE.txt",
+        "Hash": "784BE42C39A4A4D03CF85D88E15E59D75828FCA773CE45B8DBFFFBD7EAF208DF",
+        "Source": "LICENSE.txt"
+      }
+    ]
+  },
+  "SDL3": {
+    "Folder": "",
+    "Url": "https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20-win32-x64.zip",
+    "Archive": "368BED8B24E44AD9EA372990814F2343FCFB9E468ABB7F8F4A3BC146C7304752",
+    "Signer": "",
+    "Files": [
+      {
+        "Name": "SDL3.dll",
+        "Hash": "66844F10251CC1C10619ED5D8E4E3224F564900EE6D69BA87D63DE782ADDAE40",
+        "Source": "SDL3.dll"
+      },
+      {
+        "Name": "sdl3-license.txt",
+        "Hash": "1C040B8271B37E5076359F8FD54240E371114112924D2DF81EF87C7D6A1DFDFD",
+        "Source": "LICENSE.txt"
+      }
+    ]
+  }
+}

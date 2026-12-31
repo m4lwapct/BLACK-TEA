@@ -146,7 +146,13 @@ pub fn ask_scale(scale: Option<f64>) {
 }
 
 /// Fractions of each output dimension, largest first to break ties.
-pub const SCALES: [f32; 4] = [1.0, 0.75, 0.5, 0.25];
+pub const SCALES: [f32; 5] = [2.0, 1.0, 0.75, 0.5, 0.25];
+
+// Evaluations per picture are independent of the model's working size.
+fn two_passes() -> bool {
+    static TWICE: OnceLock<bool> = OnceLock::new();
+    *TWICE.get_or_init(|| std::env::var("BLACK_TEA_NR_PASSES").as_deref() == Ok("2"))
+}
 
 fn nearest_scale(v: f32) -> f32 {
     let mut best = SCALES[0];
@@ -195,7 +201,10 @@ impl Resolution {
 /// The model's working size for a picture of `size` at `scale`: even, and
 /// at least 64 pixels a side (the picture's own size at a scale of 1).
 fn work_size(size: [u32; 2], scale: f32) -> [u32; 2] {
-    if scale >= 1.0 {
+    if scale == 2.0 {
+        return size.map(|side| side.saturating_mul(2));
+    }
+    if scale == 1.0 {
         return size;
     }
     let side = |v: u32| (((v as f32 * scale).round() as u32) & !1).clamp(64.min(v), v);
@@ -268,6 +277,9 @@ pub fn status() -> String {
         return "Waiting for depth and motion vectors from DLSS, FSR or XeSS.".into();
     }
     let mut text = format!("Active at {}.", scale_name(applied));
+    if two_passes() {
+        text.push_str(" 2 passes.");
+    }
     let requested = scale();
     if requested != applied {
         text.push_str(&format!(" Pending {}.", scale_name(requested)));
@@ -276,7 +288,7 @@ pub fn status() -> String {
 }
 
 fn scale_name(scale: f32) -> String {
-    format!("{:.0}% resolution", scale.min(1.0) * 100.0)
+    format!("{:.0}% resolution", scale * 100.0)
 }
 
 /// Keep the saved preference, but require fresh guides when upscaling resumes.
@@ -384,7 +396,7 @@ fn usable(device: &ID3D12Device, format: DXGI_FORMAT, store: bool, sample: bool)
 }
 
 fn fits_budget(memory: Option<[u64; 4]>, size: [u32; 2], work: [u32; 2]) -> bool {
-    // Lower bound for the two proxy-sized textures and full-size resolve.
+    // Include the intermediate surface only when running two evaluations.
     // NGX can still refuse creation if its own allocations do not fit.
     let Some([budget, used, ..]) = memory else {
         return false;
@@ -393,7 +405,7 @@ fn fits_budget(memory: Option<[u64; 4]>, size: [u32; 2], work: [u32; 2]) -> bool
     budget.saturating_sub(used)
         >= pixels(size)
             .saturating_mul(4)
-            .saturating_add(pixels(work).saturating_mul(8))
+            .saturating_add(pixels(work).saturating_mul(if two_passes() { 12 } else { 8 }))
 }
 
 // Reserve space for NGX's private allocations while old resources retire.
@@ -436,6 +448,7 @@ fn guide_region(used: [u32; 2], texture: [u32; 2]) -> [u32; 2] {
 /// The NGX feature and the map it is made and evaluated with.
 struct Feature {
     inner: Arc<runtime::Feature>,
+    second: Option<Arc<runtime::Feature>>,
     /// Our fence's value behind the list that made it: evaluated only on
     /// lists that run after that one has finished.
     made_at: u64,
@@ -443,10 +456,11 @@ struct Feature {
     fresh: bool,
 }
 
-/// Our three textures: the proxy the model is shown and what it gives,
+/// Our textures: the proxy, optional intermediate and final model output,
 /// at its working size, and the resolved picture at the picture's.
 struct Textures {
     proxy: ID3D12Resource,
+    intermediate: Option<ID3D12Resource>,
     model: ID3D12Resource,
     resolved: Arc<HostTexture>,
 }
@@ -981,7 +995,8 @@ fn configure_creation(map: &Map, [width, height]: [u32; 2], tuning: &Tuning) {
 
 /// What one evaluation is given.
 struct Frame<'a> {
-    textures: &'a Textures,
+    color: &'a ID3D12Resource,
+    output: &'a ID3D12Resource,
     inputs: &'a crate::dlssfg::NrInputs,
     size: [u32; 2],
     reset: bool,
@@ -991,15 +1006,16 @@ struct Frame<'a> {
 /// of each it uses, and how its guides are encoded.
 fn set_evaluation(map: &Map, frame: &Frame, tuning: &Tuning) {
     let Frame {
-        textures,
+        color,
+        output,
         inputs,
         size,
         reset,
     } = frame;
-    map.set_resource(c"DLSSNR.Color", textures.proxy.as_raw());
+    map.set_resource(c"DLSSNR.Color", color.as_raw());
     map.set_resource(c"DLSSNR.Depth", inputs.depth.as_raw());
     map.set_resource(c"DLSSNR.MVec", inputs.vectors.as_raw());
-    map.set_resource(c"DLSSNR.Output", textures.model.as_raw());
+    map.set_resource(c"DLSSNR.Output", output.as_raw());
     map.set_u32(c"DLSSNR.Enabled", 1);
     map.set_u32(c"DLSSNR.Width", size[0]);
     map.set_u32(c"DLSSNR.Height", size[1]);
@@ -1209,6 +1225,9 @@ fn evaluate(
     }
     let tuning = Tuning::DEFAULT;
     let work = work_size(size, applied);
+    if work.into_iter().any(|side| side > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
+        return give_up("DLSS 5 model exceeds the D3D12 texture limit".into());
+    }
     let made = Made {
         size,
         work,
@@ -1239,6 +1258,9 @@ fn evaluate(
         let textures = (|| {
             Ok::<_, String>(Textures {
                 proxy: texture(host, work, PROXY_FORMAT, uav, PROXY_REST)?,
+                intermediate: two_passes()
+                    .then(|| texture(host, work, PROXY_FORMAT, uav, OUTPUT_REST))
+                    .transpose()?,
                 model: texture(host, work, PROXY_FORMAT, uav, OUTPUT_REST)?,
                 resolved: Arc::new(HostTexture::own(
                     texture(host, size, kind.store, uav, D3D12_RESOURCE_STATE_COMMON)?,
@@ -1263,24 +1285,38 @@ fn evaluate(
                 Err(why) => return give_up(why),
             }
         }
-        let mut inner = match runtime::Feature::prepare(s.session.as_ref().unwrap(), |map| {
+        let prepare = || runtime::Feature::prepare(s.session.as_ref().unwrap(), |map| {
             configure_creation(map, work, &tuning)
-        }) {
+        });
+        let mut second = match two_passes().then(prepare).transpose() {
+            Ok(value) => value,
+            Err(why) => return give_up(why.into()),
+        };
+        let mut inner = match prepare() {
             Ok(feature) => feature,
             Err(why) => return give_up(why.into()),
         };
         host.log_video_memory("right before the DLSS neural rendering feature is made");
         let mut result = 0;
-        let ran = s.run(host, |list| result = inner.create(list));
+        let ran = s.run(host, |list| {
+            result = inner.create(list);
+            if succeeded(result) && inner.created() && let Some(next) = second.as_mut() {
+                result = next.create(list);
+                next.independent_of(&inner);
+            }
+        });
         host.log_video_memory("right after the DLSS neural rendering feature is made");
         // (Dropped behind the list that may name it: the map and, if one
         // was made, the feature.)
         let feature = Feature {
             inner: Arc::new(inner),
+            second: second.map(Arc::new),
             made_at: s.sent,
             fresh: true,
         };
-        if !ran || !succeeded(result) || !feature.inner.created() {
+        if !ran || !succeeded(result) || !feature.inner.created()
+            || feature.second.as_ref().is_some_and(|f| !f.created())
+        {
             s.retire(Box::new(feature));
             return give_up(if result == runtime::OUT_OF_DATE {
                 runtime::UPDATE.into()
@@ -1294,6 +1330,7 @@ fn evaluate(
         tracing::info!(
             picture = format_args!("{}x{} format {}", size[0], size[1], format.0),
             model = format_args!("{}x{}", work[0], work[1]),
+            passes = if two_passes() { 2 } else { 1 },
             hdr10 = kind.hdr,
             ?tuning,
             "DLSS neural rendering: feature made (experimental; evaluated from the next frame with depth and motion \
@@ -1328,6 +1365,7 @@ fn evaluate(
     // (Shares of our own: the list names them, and `s` runs it.)
     let textures = Textures {
         proxy: textures.proxy.clone(),
+        intermediate: textures.intermediate.clone(),
         model: textures.model.clone(),
         resolved: textures.resolved.clone(),
     };
@@ -1335,8 +1373,10 @@ fn evaluate(
         return;
     };
     let inner = feature.inner.clone();
+    let second = feature.second.clone();
     let frame = Frame {
-        textures: &textures,
+        color: &textures.proxy,
+        output: textures.intermediate.as_ref().unwrap_or(&textures.model),
         inputs: &inputs,
         size: work,
         reset: inputs.reset || feature.fresh || s.gap,
@@ -1394,7 +1434,25 @@ fn evaluate(
         if let Some(t) = sample {
             t.mark(list, 1);
         }
-        let evaluated = inner.evaluate(list, |map| set_evaluation(map, &frame, &tuning));
+        let mut evaluated = inner.evaluate(list, |map| set_evaluation(map, &frame, &tuning));
+        if succeeded(evaluated)
+            && let (Some(next), Some(mid)) = (&second, textures.intermediate.as_ref())
+        {
+            // The same frame's guides feed both histories. Only the second
+            // pass reads the first result. Resolve against the original proxy.
+            let again = Frame {
+                color: mid,
+                output: &textures.model,
+                inputs: frame.inputs,
+                size: work,
+                reset: frame.reset,
+            };
+            // SAFETY: mid is a private UAV. Transition to an SRV after the
+            // first write, then restore it even when the second call fails.
+            unsafe { list.ResourceBarrier(&[transition(mid, OUTPUT_REST, PROXY_REST)]) };
+            evaluated = next.evaluate(list, |map| set_evaluation(map, &again, &tuning));
+            unsafe { list.ResourceBarrier(&[transition(mid, PROXY_REST, OUTPUT_REST)]) };
+        }
         if let Some(t) = sample {
             t.mark(list, 2);
         }
@@ -1623,6 +1681,7 @@ mod tests {
 
     #[test]
     fn the_working_size_is_even_and_never_tiny() {
+        assert_eq!(work_size([2560, 1440], 2.0), [5120, 2880]);
         assert_eq!(work_size([3840, 2160], 1.0), [3840, 2160]);
         assert_eq!(work_size([3840, 2160], 0.75), [2880, 1620]);
         assert_eq!(work_size([3840, 2160], 0.5), [1920, 1080]);

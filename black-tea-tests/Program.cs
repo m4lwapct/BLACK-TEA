@@ -76,6 +76,24 @@ class Tests
         try
         {
             CleanupTests.Run(tmp,Check);
+            SetupChecks.Run(tmp,Check);
+            var crashFixture=Path.Combine(tmp,"synthetic-gpu.log");
+            File.WriteAllLines(crashFixture,[
+                "BLACK-TEA 0.8.2-rc.5 | FSR native | Focus FPS",
+                @"host ray tracing: private file C:\Users\Tester\private.dll",
+                "AMD DXR prepare submission=23 queue=0 frame=42 lists=5 readers=2 writers=1",
+                .. Enumerable.Repeat("host GPU failure: 0x887A0005",32),
+                "BLACK-TEA GPU fault frame=42 blocked_tlas=2",
+                "BLACK-TEA DRED; a list stopped at command 2 of 8 (op 5 ExecuteIndirect) list=0x101",
+                "larp: host GPU failure: device removed (0x887A0006)"
+            ]);
+            Check(GpuCrashReport.DeviceExit(-2005270523) && !GpuCrashReport.DeviceExit(0) &&
+                GpuCrashReport.TrySave(crashFixture,-2005270523),"write a local GPU incident summary");
+            var incident=File.ReadAllText(Path.ChangeExtension(crashFixture,"gpu-crash.txt"));
+            Check(incident.Contains("ExecuteIndirect") && incident.Contains("blocked_tlas=2") && incident.Contains("0x887A0006") &&
+                incident.Contains("submission=23") && !incident.Contains("private.dll") &&
+                SessionReview.Read(crashFixture).IndirectStopped, "DRED evidence, submission order and path filtering");
+            Check(!GpuCrashReport.TrySave(crashFixture,-2005270523),"preserve the first GPU incident report");
             var a=Path.Combine(tmp,"a");
             var b=Path.Combine(tmp,"b");
             var to=Path.Combine(tmp,"out","saves");
@@ -246,7 +264,7 @@ class Tests
             var si=Engine.StartInfo(selected,card,false,tmp);
             Check(si.ArgumentList.Contains("series-s") && si.ArgumentList.Contains("-skipToIIS") && si.ArgumentList.Contains("4096") && si.Environment["LARP_RESOLUTION"]=="1920x1200","explicit profile, budgets and screen size");
             Check(si.Environment["LARP_OWNED"]=="9PN4LLBR8RCH,9PLVSSH8849X" && si.Environment["LARP_GAME_LANGUAGE"]=="en-US" && !env.ContainsKey("LARP_OWNED"),"optional content and language");
-            Check(Engine.StartInfo(selected,card,true,tmp).ArgumentList.Contains("fast") && selected.SetOption("console","Series X").Model(card)=="series-s","fast prep and profile selection");
+            Check(Engine.StartInfo(selected,card,true,tmp).ArgumentList.Contains("fast") && selected.SetOption("console","Series X").Model(card)=="series-x","fast prep and profile selection");
             var keyboard=Profile.Write(demo with {Bindings=new(){["MoveUp"]="Up",["SprintMode"]="holda"}},card,tmp);
             Check(Profile.Read(keyboard.KeysAt(tmp))["MoveUp"]=="Up" && Profile.Read(keyboard.KeysAt(tmp))["Prompts"]=="auto","keyboard edits preserve unmapped options");
             var ampere=new Gpu("NVIDIA GeForce RTX 3060",12288);
@@ -322,9 +340,30 @@ class Tests
                 PcPresets.Recommend(desktop,pressure with {AtBudget=null,Median=25}).Tier==3,"session headroom");
             var minimum=PcPresets.Apply(selected,desktop,0,false);
             var explicitX=PcPresets.Apply(demo.SetOption("console","Series X"),desktop,0,false);
-            Check(PcPresets.Apply(selected,desktop,4,true).Resolution=="3840x2160" && minimum.On("ultimateEdition") && explicitX.Model(card)=="series-s" &&
-                PcPresets.Apply(selected,desktop with {Width=1920,Height=1080},4,true).Model(card)=="series-x" &&
-                PcPresets.Apply(demo,desktop with {Width=1366,Height=768},4,true).Resolution=="1280x720","ignore legacy console, preserve edition, clamp display");
+            Check(PcPresets.Apply(selected,desktop,4,true).Resolution=="3840x2160" && minimum.On("ultimateEdition") && explicitX.Model(card)=="series-x" &&
+                PcPresets.Apply(selected,desktop with {Width=1920,Height=1080},4,true).Model(card)=="series-s" &&
+                PcPresets.Apply(demo,desktop with {Width=1366,Height=768},4,true).Resolution=="1280x720","preserve console and edition, clamp display");
+            foreach(var pcGpu in new[] {card,new Gpu("AMD Radeon RX 7800 XT",16384)}) {
+                foreach(int focus in Enumerable.Range(0,5)) {
+                    var autoConsole=demo.SetOption("console","").Focus(focus);
+                    Check(autoConsole.Model(pcGpu)==(focus==3?"series-x":"series-s") &&
+                        autoConsole.SetOption("console","invalid").Model(pcGpu)==autoConsole.Model(pcGpu),"automatic console "+focus);
+                    var forced=demo.SetOption("console","Series S").Focus(focus);
+                    var pro=demo.SetOption("console",Preferences.ProPreset).Focus(focus);
+                    var proInfo=Engine.StartInfo(pro,pcGpu,false,tmp);
+                    var xInfo=Engine.StartInfo(forced.SetOption("console","Series X"),pcGpu,false,tmp);
+                    Check(forced.Model(pcGpu)=="series-s" && xInfo.ArgumentList.Contains("series-x") &&
+                        proInfo.ArgumentList.SequenceEqual(xInfo.ArgumentList) && proInfo.Environment["BLACK_TEA_MATERIAL_AF"]=="16" &&
+                        (xInfo.Environment.TryGetValue("BLACK_TEA_MATERIAL_AF",out var af)?af:null)== (focus==3?"8":focus==2?"4":null) &&
+                        proInfo.Environment.Where(kv=>kv.Key!="BLACK_TEA_MATERIAL_AF").OrderBy(kv=>kv.Key)
+                            .SequenceEqual(xInfo.Environment.Where(kv=>kv.Key!="BLACK_TEA_MATERIAL_AF").OrderBy(kv=>kv.Key)) &&
+                        Engine.Header(pro,pcGpu).Contains("Console PS5 PRO+RT") && !Engine.StartInfo(pro,pcGpu,true,tmp).Environment.ContainsKey("BLACK_TEA_MATERIAL_AF"),
+                        "manual console, Pro filtering and shader isolation "+focus);
+                }
+            }
+            var proMode=demo.SetOption("console",Preferences.ProPreset);
+            Check(proMode.Recovery().Pro && proMode.Recovery().MaterialAf==0 && PcPresets.Apply(proMode,desktop,2,true).Pro,
+                "preserve Pro choice across presets and suspend AF during recovery");
             Check(!Engine.RequiresDlss(minimum,false) && minimum.ActualUpscaler=="off" &&
                 Engine.RequiresDlss(minimum with {Neural=true},false) && !Engine.RequiresDlss(demo,true),"optional DLSS runtime");
             var lowRam=new Dictionary<string,string?>{["LARP_KEEP_GRAPHICS_PIPELINES"]="1"};
@@ -435,30 +474,34 @@ class Tests
             Check(Report.Summary(tmp,demo,card).Contains("shared PSOs loaded 24") && !Report.Summary(tmp,demo with { Size=2 },card).Contains("FPS"),
                 "matched resolution only");
             Check(PcPresets.Recent(tmp,card)?.AtBudget==50 && PcPresets.Recent(tmp,desktop.Gpu)==null,"session adapter isolation");
-            File.WriteAllLines(Path.Combine(tmp,"rc1-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace("0.8.1 |","0.7.0-rc.1 |") }.Concat(example));
-            File.WriteAllLines(Path.Combine(tmp,"old-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace("0.8.1 |","0.5 |") }.Concat(example));
-            File.WriteAllLines(Path.Combine(tmp,"previous-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace("0.8.1 |","0.5.1 |") }.Concat(example));
-            File.WriteAllLines(Path.Combine(tmp,"stable60-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace("0.8.1 |","0.6.0 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"rc1-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace(Engine.ReleaseVersion+" |","0.7.0-rc.1 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"old-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace(Engine.ReleaseVersion+" |","0.5 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"previous-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace(Engine.ReleaseVersion+" |","0.5.1 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"stable60-play-0.log"),new[]{ Engine.Header(demo with { Mode=0 },card).Replace(Engine.ReleaseVersion+" |","0.6.0 |") }.Concat(example));
             foreach(int focus in new[]{0,2})
                 File.WriteAllLines(Path.Combine(tmp,$"priority{focus}-play-0.log"),new[]{ Engine.Header(demo with {Mode=0,RenderFocus=focus},card) }.Concat(example));
             var syncOn=demo.SetOption("vsync","On") with {NoTearing=false};
             Check(Engine.Header(syncOn,card).Contains("PreventTearing False | VSync True") &&
                 Engine.StartInfo(syncOn,card,false,tmp).Environment["LARP_VSYNC"]=="1","distinguish VSync from tearing");
-            var oldSync=Engine.Header(demo with {Mode=0},card).Replace("0.8.1 |","0.7.0-rc.14 |")
+            var oldSync=Engine.Header(demo with {Mode=0},card).Replace(Engine.ReleaseVersion+" |","0.7.0-rc.14 |")
                 .Replace(" | PreventTearing False | VSync False"," | Sync False");
             File.WriteAllLines(Path.Combine(tmp,"rc14-play-0.log"),new[]{oldSync}.Concat(example));
-            var priorHeader=Engine.Header(demo with {Mode=0,RenderFocus=0},card).Replace("0.8.1 |","0.7.0-rc.29 |");
+            var priorHeader=Engine.Header(demo with {Mode=0,RenderFocus=0},card).Replace(Engine.ReleaseVersion+" |","0.7.0-rc.29 |");
             File.WriteAllLines(Path.Combine(tmp,"rc29-play-0.log"),new[]{priorHeader}.Concat(example));
+            var rc9Header=Engine.Header(demo.Focus(3) with {Mode=0},card).Replace(Engine.ReleaseVersion+" |","0.8.2-rc.9 |");
+            File.WriteAllLines(Path.Combine(tmp,"rc9-play-0.log"),new[]{rc9Header}.Concat(example));
             var comparison=Report.Summary(tmp,demo,card);
-            Check(comparison.Contains("0.7.0-rc.29   /   FPS"),"v0.8.1 keeps RC29 sessions in the comparison");
+            Check(comparison.Contains("0.8.2-rc.9   /   ULTRA") &&
+                !Report.Summary(tmp,demo.SetOption("console",Preferences.ProPreset),card).Contains("0.8.2-rc.9   /   ULTRA"),"keep previous Ultra logs separate from Pro");
+            Check(comparison.Contains("0.7.0-rc.29   /   FPS"),"preserve RC29 comparisons");
             Check(comparison.Contains("0.7.0-rc.14   /"),"read previous no-tearing label");
-            Check(comparison.Contains("0.8.1   /   Graphics") && comparison.Contains("0.8.1   /   FPS") &&
-                comparison.Contains("0.8.1   /   Balanced"),"show all priorities without merging their frame rates");
+            Check(comparison.Contains(Engine.ReleaseVersion+"   /   Graphics") && comparison.Contains(Engine.ReleaseVersion+"   /   FPS") &&
+                comparison.Contains(Engine.ReleaseVersion+"   /   Balanced"),"show all priorities without merging their frame rates");
             var heavySample=System.Text.RegularExpressions.Regex.Replace(interval,@"over \d+ frames:", "over 100 frames:");
             var pairTest=Report.Parse(new[]{"frame preparation: frames=90 over_40ms=89",heavySample,"22 fps, 45.4 ms/frame () 5100 draws/frame",
                 "frame preparation: frames=100 over_40ms=3",heavySample,"32 fps, 31.2 ms/frame () 5500 draws/frame"}.Concat(example));
             Check(pairTest is {HeavyWindows:1, HeavySlow:3, HeavyFps:32},"pair high draw counts with matching interval lengths only");
-            Check(comparison.Contains("0.7.0-rc.1   /") && comparison.Contains("0.8.1   /") && comparison.Contains("0.5.0   /") && comparison.Contains("0.5.1   /") && comparison.Contains("List stalls 1"),"A/B report matches old settings and separates releases");
+            Check(comparison.Contains("0.7.0-rc.1   /") && comparison.Contains(Engine.ReleaseVersion+"   /") && comparison.Contains("0.5.0   /") && comparison.Contains("0.5.1   /") && comparison.Contains("List stalls 1"),"A/B report matches old settings and separates releases");
             var directTest=Report.Parse(new[]{
                 "frame preparation: frames=123 over_40ms=35 heavy_frames=60 heavy_us=3000000 heavy_40=30 heavy_65=2",
                 "frame preparation: frames=90 over_40ms=15 heavy_frames=40 heavy_us=1000000 heavy_40=10 heavy_65=1",
@@ -466,18 +509,24 @@ class Tests
             }.Concat(example));
             Check(directTest is {ExactFrames:100,HeavyFps:25,HeavySlow:40,SevereFrames:3,HeavyWindows:2},
                 "weight exact high-draw frames by elapsed time and reject invalid counts");
-            File.WriteAllLines(Path.Combine(tmp,"rc3-play-0.log"),new[]{ Engine.Header(demo with {Mode=0,RenderFocus=2},card).Replace("0.8.1 |","0.7.0-rc.3 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"rc3-play-0.log"),new[]{ Engine.Header(demo with {Mode=0,RenderFocus=2},card).Replace(Engine.ReleaseVersion+" |","0.7.0-rc.3 |") }.Concat(example));
             Check(Report.Summary(tmp,demo,card).Contains("rc.3   /   Graphics"),"preserve RC3 render priority history");
-            var rc4=Engine.Header(demo with {Mode=0,RenderFocus=0},card).Replace("0.8.1 |","0.7.0-rc.4 |");
+            var rc4=Engine.Header(demo with {Mode=0,RenderFocus=0},card).Replace(Engine.ReleaseVersion+" |","0.7.0-rc.4 |");
             File.WriteAllLines(Path.Combine(tmp,"rc4-play-0.log"),new[]{rc4}.Concat(example));
             File.WriteAllLines(Path.Combine(tmp,"rc4z-play-0.log"),new[]{rc4,"settings       menu: neural_rendering on -> off"}.Concat(example));
+            var priorRc3=rc4.Replace("0.7.0-rc.4 |","0.8.2-rc.3 |").Replace(" | Game reflections","");
+            File.WriteAllLines(Path.Combine(tmp,"old082-play-0.log"),new[]{priorRc3}.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"old082b-play-0.log"),new[]{priorRc3.Replace(" | Focus FPS"," | Enhanced reflections | Focus FPS")}.Concat(example));
             var cleanAndEdited=Report.Summary(tmp,demo,card);
-            Check(cleanAndEdited.Split("rc.4   /   FPS").Length==3 && cleanAndEdited.Contains("MIXED SETTINGS"),
+            Check(cleanAndEdited.Split("0.8.2-rc.3   /   FPS").Length==2 &&
+                !Report.Summary(tmp,demo.Reflection("RAW"),card).Contains("0.8.2-rc.3   /   FPS"),
+                "prior RC3 reports stay separate by reflection mode");
+            Check(cleanAndEdited.Split("0.7.0-rc.4   /   FPS").Length==3 && cleanAndEdited.Contains("MIXED SETTINGS"),
                 "edited RC4 sessions do not displace unchanged sessions");
             using(var locked=new FileStream(Path.Combine(tmp,"zzz-play-0.log"),FileMode.Create,FileAccess.Write,FileShare.None))
                 Check(Report.Summary(tmp,demo,card)==cleanAndEdited,"a locked session does not block the rest of the report");
             var log6=Path.Combine(tmp,"rc6-play-0.log");
-            File.WriteAllLines(log6,new[]{ Engine.Header(demo with {Mode=0,RenderFocus=2},card).Replace("0.8.1 |","0.7.0-rc.6 |").Replace("Focus Graphics","Focus Ultra"),
+            File.WriteAllLines(log6,new[]{ Engine.Header(demo with {Mode=0,RenderFocus=2},card).Replace(Engine.ReleaseVersion+" |","0.7.0-rc.6 |").Replace("Focus Graphics","Focus Ultra"),
                 "generic.cpp:744[manageVRAM] Allocated 12161.66MB which is more than allowed by the VRAM budget 10928.93MB",
                 "streaming pressure: far streamed textures thinned to level 4 of 4 level=4 pool_mb=4115"}.Concat(example));
             var pressureReview=SessionReview.Read(log6);
@@ -486,13 +535,17 @@ class Tests
             Check(Report.Parse(example.Concat(new[]{"card memory summary ultra_samplers=31 secondary_bias_samplers=11"})) is {Filtered:31,Secondary:11},
                 "actual sampler changes appear in diagnostic records");
             var log5=Path.Combine(tmp,"rc5-play-0.log");
-            File.WriteAllLines(log5,new[]{Engine.Header(demo with {Mode=0,RenderFocus=2},card).Replace("0.8.1 |","0.7.0-rc.5 |"),"host GPU failure"}.Concat(example));
+            File.WriteAllLines(log5,new[]{Engine.Header(demo with {Mode=0,RenderFocus=2},card).Replace(Engine.ReleaseVersion+" |","0.7.0-rc.5 |"),"host GPU failure"}.Concat(example));
             Check(Report.Summary(tmp,demo,card).Contains("INTERRUPTED") && SessionReview.Read(log5).Policy=="Graphics",
                 "separate interrupted runs and retain RC5 priority");
             var rx=Gpu.Parse("TEA_GPU\t1002\t16384\tdxr11\tAMD Radeon RX 9070 XT")!;
             var rx6=Gpu.Parse("TEA_GPU\t1002\t8192\tdxr11\tAMD Radeon RX 6600")!;
             var rtxPrefs=(demo with {Runtime=tmp,FG=4,Neural=true,Ray=true,Mfg=true,Boost=true}).SetOption("dlssInt8","auto-performance");
             var amd=rtxPrefs.ForDevice(rx);
+            Check(Engine.StartInfo(amd with { Dred=true },rx,false,tmp).Environment["LARP_D3D12_DRED"]=="1"
+                && !Engine.StartInfo(amd with { Dred=false },rx,false,tmp).Environment.ContainsKey("LARP_D3D12_DRED")
+                && !Engine.StartInfo(amd with { Dred=true },rx,true,tmp).Environment.ContainsKey("LARP_D3D12_DRED"),
+                "Radeon marker scope respects the diagnostic switch");
             var radeonHome=Path.Combine(tmp,"device-profiles");
             rtxPrefs.Store(radeonHome);
             var originalRtx=File.ReadAllText(Path.Combine(radeonHome,"launcher.json"));
@@ -557,10 +610,13 @@ class Tests
                 var e=Engine.StartInfo(focused,card,false,tmp).Environment;
                 bool tiled=card.IsRtx && focused.Schedule!=2;
                 bool planned=(card.IsRtx || focus==0) && focused.Schedule!=2;
-                Check(e["BLACK_TEA_FOCUS"]==focused.FocusName && e.Count==baselineEnv.Count+(planned?1:0)-(baselineEnv.ContainsKey("BLACK_TEA_BIND_PLAN")?1:0) &&
+                Check(e["BLACK_TEA_FOCUS"]==focused.FocusName && e.Count==baselineEnv.Count+(planned?1:0)-(baselineEnv.ContainsKey("BLACK_TEA_BIND_PLAN")?1:0)+
+                        (focus==0 && tiled?1:0)-(baselineEnv.ContainsKey("BLACK_TEA_VRS")?1:0)+(focus==2?1:0) &&
+                    (e.TryGetValue("BLACK_TEA_MATERIAL_AF",out var level)?level:null)==(focus==2?"4":null) &&
+                    e.ContainsKey("BLACK_TEA_VRS")== (focus==0 && tiled) &&
                     e.ContainsKey("BLACK_TEA_BIND_PLAN")==planned &&
                     e.ContainsKey("LARP_SHARPEN_RCAS_TILE")==tiled &&
-                    e.All(pair=>pair.Key is "BLACK_TEA_FOCUS" or "LARP_SHARPEN_RCAS_TILE" or "BLACK_TEA_BIND_PLAN" || baselineEnv[pair.Key]==pair.Value) &&
+                    e.All(pair=>pair.Key is "BLACK_TEA_FOCUS" or "BLACK_TEA_VRS" or "LARP_SHARPEN_RCAS_TILE" or "BLACK_TEA_BIND_PLAN" or "BLACK_TEA_MATERIAL_AF" || baselineEnv[pair.Key]==pair.Value) &&
                     Profile.Values(demo,card).OrderBy(x=>x.Key).SequenceEqual(Profile.Values(focused,card).OrderBy(x=>x.Key)) &&
                     !Engine.StartInfo(focused,card,true,tmp).Environment.ContainsKey("BLACK_TEA_FOCUS"),
                     "render priority policy preserves the saved profile "+focus);
@@ -594,15 +650,30 @@ class Tests
                 var planPrep=Engine.StartInfo(policy,board,true,tmp).Environment;
                 const string key="BLACK_TEA_BIND_PLAN";
                 foreach (var nativeOption in new[]{"BLACK_TEA_NATIVE_HDR","BLACK_TEA_NATIVE_MESH"}) {
-                    Check(normal.ContainsKey(nativeOption)==(board.IsRtx || board.NativeRadeon && nativeOption=="BLACK_TEA_NATIVE_MESH") &&
+                    Check(normal.ContainsKey(nativeOption)==(board.IsRtx || board.RadeonFamily is 7 or 9 && nativeOption=="BLACK_TEA_NATIVE_MESH") &&
                         (!normal.ContainsKey(nativeOption) || normal[nativeOption]=="1") &&
                         !recovery.ContainsKey(nativeOption) && !planPrep.ContainsKey(nativeOption),
                         "native graphics scope "+nativeOption+" "+board.Name+" "+priority);
                 }
                 const string vrs="BLACK_TEA_RADEON_VRS";
+                bool supported=board.IsRtx || board.NativeRadeon;
+                var on=Engine.StartInfo(policy.SetOption("materialVrs","On"),board,false,tmp).Environment;
+                var vrsOff=Engine.StartInfo(policy.SetOption("materialVrs","Off").SetOption("noiseGuard","Original").SetOption("objectUploads","Queued"),board,false,tmp).Environment;
+                Check(on.ContainsKey("BLACK_TEA_VRS")==supported && vrsOff.ContainsKey("BLACK_TEA_FULL_RATE") &&
+                    !vrsOff.ContainsKey("BLACK_TEA_VRS") && !vrsOff.ContainsKey(vrs) && !vrsOff.ContainsKey("BLACK_TEA_NOISE") &&
+                    !vrsOff.ContainsKey("LARP_OBJECT_DIRECT") && !vrsOff.ContainsKey("BLACK_TEA_PARTIAL_UPLOADS"),
+                    "manual VRS, original filter and queued uploads "+board.Name+" "+priority);
+                Check(normal.ContainsKey("BLACK_TEA_VRS")== (supported && priority==0) &&
+                    normal.ContainsKey("BLACK_TEA_NOISE")==supported &&
+                    normal.ContainsKey("BLACK_TEA_FSR_DENOISE")==board.NativeRadeon &&
+                    normal.ContainsKey("BLACK_TEA_DLSS_PHASES")==board.IsRtx &&
+                    normal.ContainsKey("LARP_OBJECT_DIRECT")== (supported && board.MiB>=6000 && policy.Mode!=2),
+                    "auto material and transfer policy "+board.Name+" "+priority);
+                foreach(var opt in new[]{"BLACK_TEA_VRS","BLACK_TEA_NOISE","BLACK_TEA_FSR_DENOISE","BLACK_TEA_DLSS_PHASES","LARP_OBJECT_DIRECT","BLACK_TEA_PARTIAL_UPLOADS"})
+                    Check(!planPrep.ContainsKey(opt) && !recovery.ContainsKey(opt),"recovery and prep "+opt+" "+board.Name+" "+priority);
                 Check(normal.ContainsKey(vrs)==(board.NativeRadeon && priority==0 && !normal.ContainsKey("BLACK_TEA_FULL_RATE"))
                     && !planPrep.ContainsKey(vrs) && !recovery.ContainsKey(vrs),"Radeon VRS scope "+board.Name+" "+priority);
-                Check(normal.ContainsKey(key)==(board.IsRtx || board.NativeRadeon || priority is 0 or 4) &&
+                Check(normal.ContainsKey(key)==(board.RadeonFamily!=6 && (board.IsRtx || board.NativeRadeon || priority is 0 or 4)) &&
                     (!normal.ContainsKey(key) || normal[key]=="1") &&
                     !recovery.ContainsKey(key) && !planPrep.ContainsKey(key) &&
                     normal["LARP_RESOLUTION"]==policy.Resolution,
@@ -631,8 +702,8 @@ class Tests
             Check(Report.CompareTrial(detailed) is {} delta && delta.Contains("+14") && delta.Contains("-14") &&
                 Report.CompareTrial(trial)==null && Report.CompareTrial(detailed.Replace("23.01","0.00"))==null &&
                 SessionReview.Read(logPath).Policy=="Adaptive","trial comparison, legacy logs and invalid times");
-            File.WriteAllLines(Path.Combine(tmp,"adaptive62-play-0.log"),new[]{ Engine.Header(adaptive,card).Replace("0.8.1 |","0.6.2 |") }.Concat(example));
-            File.WriteAllLines(Path.Combine(tmp,"oldadaptive-play-0.log"),new[]{ Engine.Header(adaptive,card).Replace("0.8.1 |","0.6.1 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"adaptive62-play-0.log"),new[]{ Engine.Header(adaptive,card).Replace(Engine.ReleaseVersion+" |","0.6.2 |") }.Concat(example));
+            File.WriteAllLines(Path.Combine(tmp,"oldadaptive-play-0.log"),new[]{ Engine.Header(adaptive,card).Replace(Engine.ReleaseVersion+" |","0.6.1 |") }.Concat(example));
             var edits=new[]{detailed,"BLACK-TEA adaptive restarting after graphics edit",
                 "hitch: frame interval exceeded threshold graphics_edit=true dt_ms=72.1",
                 "hitch: frame interval exceeded threshold graphics_edit=false dt_ms=98.7",
@@ -641,7 +712,7 @@ class Tests
             Check(Report.Parse(example.Concat(edits)) is {EditPeakMiB:9200,EditExcessMiB:12,EditHitches:1,WorstEditMs:72.1,TrialComparison:null} &&
                 Report.Parse(example)!.EditSummary==null,"graphics edits use their own memory and hitch samples and invalidate stale trials");
             var ab=Report.Summary(tmp,adaptive,card);
-            Check(ab.Contains("0.6.2 Adaptive") && ab.Contains("0.6.1 Adaptive") && ab.Contains("0.6.0 Stable") && ab.Contains("0.8.1 Adaptive") && ab.Contains("0.8.1 Stable") && ab.Contains("0.5.1   /") && ab.Contains("26.42 / 26.11 / 23.01") &&
+            Check(ab.Contains("0.6.2 Adaptive") && ab.Contains("0.6.1 Adaptive") && ab.Contains("0.6.0 Stable") && ab.Contains(Engine.ReleaseVersion+" Adaptive") && ab.Contains(Engine.ReleaseVersion+" Stable") && ab.Contains("0.5.1   /") && ab.Contains("26.42 / 26.11 / 23.01") &&
                 SessionReview.Read(logPath).Detail().Contains("selected Hybrid") && Report.AdaptiveResult("BLACK-TEA adaptive winner=Serial fallback=unstable_load")!.Contains("unstable") &&
                 Report.AdaptiveResult("BLACK-TEA adaptive winner=unknown")==null,"adaptive diagnostics and matching Stable sessions");
             if(args.Contains("--local-test"))
@@ -732,6 +803,42 @@ class Tests
             {
                 var app=new Application();
                 var window=new MainWindow(gpu,p,tmp);
+                foreach(var adapter in new[]{new Gpu("NVIDIA RTX 5070",12288),new Gpu("AMD Radeon RX 7800 XT",16384)}) {
+                    string playHome=Path.Combine(tmp,"console-test-"+adapter.Id);
+                    var preview=new MainWindow(adapter,new Preferences("","","",0,1,1).ForDevice(adapter),playHome);
+                    preview.Surface.Measure(new Size(1136,742));
+                    preview.Surface.Arrange(new Rect(0,0,1136,742));
+                    preview.Surface.UpdateLayout();
+                    Check(preview.QuickConsole.Items.Count==4 && preview.QuickConsole.SelectedIndex==0 &&
+                        preview.QuickHud.TranslatePoint(new Point(0,preview.QuickHud.ActualHeight),preview.SetupPane).Y<preview.SetupPane.ActualHeight,
+                        "console picker fits quick settings "+adapter.Name);
+                    foreach(int index in new[]{1,2,3,0}) {
+                        preview.QuickConsole.SelectedIndex=index;
+                        int focus=index is 1 or 3?3:1;
+                        ((System.Windows.Controls.RadioButton)preview.Priorities.Children[focus]).IsChecked=true;
+                        var loaded=Preferences.Load(adapter,playHome);
+                        Check(preview.QuickConsole.SelectedIndex==index && loaded.ConsoleChoice==Preferences.ConsoleChoices[index] &&
+                            loaded.Model(adapter)==(index is 1 or 0?"series-s":"series-x") && loaded.FocusIndex==focus,
+                            "console choice saved "+index+" "+adapter.Name);
+                    }
+                    preview.Close();
+                }
+                // The normal executable constructs its window before Application.Run.
+                // With a preview home we must explicitly exercise that startup probe.
+                var previousContext=SynchronizationContext.Current;
+                try {
+                    SynchronizationContext.SetSynchronizationContext(null);
+                    window.RefreshRuntimeStatus(RuntimePackages.Select(p,gpu,true).ToArray());
+                    Check(window.SetupState.Text=="CHECKING","runtime check queued before the WPF message loop");
+                    var deadline=System.Diagnostics.Stopwatch.StartNew();
+                    while(window.SetupState.Text=="CHECKING" && deadline.ElapsedMilliseconds<15000) {
+                        Thread.Sleep(10);
+                        window.Dispatcher.Invoke(()=>{},System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                    }
+                    var result=window.SetupState.Text;
+                    Check(result=="FILES READY" || result=="MODEL REQUIRED" || result.EndsWith(" MISSING"),
+                        "startup runtime check returns to the window dispatcher without a synchronization context");
+                } finally {SynchronizationContext.SetSynchronizationContext(previousContext);}
                 if(args.Contains("--demo"))
                 {
                     // Fixed sample data for screenshots. No installation paths or save details.
@@ -817,9 +924,13 @@ class Tests
                     ((System.Windows.Controls.RadioButton)amdWindow.RadeonChoices.Children[0]).IsChecked=true;
                     amdWindow.ShowPage(5);
                     Check(amdWindow.Rows.Children.Count>=5,"Radeon upscaling page");
-                    static System.Windows.Controls.ComboBox FirstChoice(MainWindow view) =>
-                        (System.Windows.Controls.ComboBox)((System.Windows.Controls.Grid)((System.Windows.Controls.Border)view.Rows.Children[0]).Child).Children[1];
-                    FirstChoice(amdWindow).SelectedIndex=1;
+                    static System.Windows.Controls.ComboBox ChoiceAt(MainWindow view, int idx) =>
+                        (System.Windows.Controls.ComboBox)((System.Windows.Controls.Grid)((System.Windows.Controls.Border)view.Rows.Children[idx]).Child).Children[1];
+                    ChoiceAt(amdWindow,0).SelectedIndex=2;
+                    Check(Preferences.Load(rx,radeonHome).Pick("materialVrs")=="On","Radeon VRS selection persists");
+                    ChoiceAt(amdWindow,1).SelectedIndex=1;
+                    Check(Preferences.Load(rx,radeonHome).Pick("noiseGuard")=="Strong","Radeon noise filter selection persists");
+                    ChoiceAt(amdWindow,2).SelectedIndex=1;
                     Check(!Preferences.Load(rx,radeonHome).EdgeControl(rx),"manual FSR edge selection persists");
                     amdWindow.ShowPage(12);
                     amdWindow.Close();
@@ -848,6 +959,20 @@ class Tests
                     rtxWindow.Mfg.IsChecked=false;
                     rtxWindow.Mfg.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
                     Check(Preferences.Load(ampere,testHome).FG==1 && rtxWindow.Frames.Children.Count==1,"RTX 30 UI restores native limit");
+                    Click(rtxWindow.RtxOptions);
+                    Check(rtxWindow.RtxPane.Visibility==Visibility.Visible && rtxWindow.RenderPane.Visibility==Visibility.Collapsed,
+                        "RTX options stay out of primary render choices");
+                    Click(rtxWindow.LibraryLink);
+                    Check(rtxWindow.LibraryPane.Visibility==Visibility.Visible && rtxWindow.SetupPane.Visibility==Visibility.Collapsed,
+                        "Saves and cache opens from Play");
+                    Click(rtxWindow.LibraryLink);
+                    rtxWindow.QualityPick.SelectedIndex=0;
+                    Check(Preferences.Load(ampere,testHome).UpscaleLabel=="DLAA Native","direct quality selection");
+                    ((System.Windows.Controls.RadioButton)rtxWindow.PrepChoices.Children[1]).IsChecked=true;
+                    ((System.Windows.Controls.RadioButton)rtxWindow.Reflections.Children[1]).IsChecked=true;
+                    var quick=Preferences.Load(ampere,testHome);
+                    Check(quick.PrepareMode=="balanced" && quick.ReflectionMode=="Enhanced" && !quick.On("rawReflections"),
+                        "quick setup stores shader preparation and filtered reflections");
                     rtxWindow.Close();
                     var fixture=new MainWindow(desktop.Gpu,demo,tmp);
                     fixture.machine=desktop;
@@ -867,7 +992,7 @@ class Tests
                     Check(Preferences.Load(desktop.Gpu,tmp).On("rawReflections"),"RAW reflections toggle stored");
                     rawPicker.SelectedIndex=0;
                     Check(!Preferences.Load(desktop.Gpu,tmp).On("rawReflections"),"RAW reflections toggle cleared");
-                    var rtChoice=FirstChoice(fixture);
+                    var rtChoice=ChoiceAt(fixture,0);
                     rtChoice.SelectedIndex=1;
                     Check(Preferences.Load(desktop.Gpu,tmp).ReducedRt && !fixture.Ray.IsEnabled,"reduced scene RT stored and denoiser disabled");
                     rtChoice.SelectedIndex=0;
@@ -948,7 +1073,7 @@ class Tests
                 Check(portrait.Angle==0 && window.MemoryTrack.Visibility!=Visibility.Visible,"portrait reset and unknown memory");
                 window.VideoMemory(window.machine.Gpu.MiB,null,false);
                 if(args.Contains("--demo"))window.VideoMemory(16384,5920,false);
-                Check(string.Join(",",window.NrSizes.Children.Cast<System.Windows.Controls.RadioButton>().Select(x=>x.Content))=="Auto,25%,50%,75%,100%","scale order");
+                Check(string.Join(",",window.NrSizes.Children.Cast<System.Windows.Controls.RadioButton>().Select(x=>x.Content))=="Auto,25%,50%,75%,100%,200%","scale order");
                 view.Measure(new Size(1136,742));
                 view.Arrange(new Rect(0,0,1136,742));
                 view.UpdateLayout();

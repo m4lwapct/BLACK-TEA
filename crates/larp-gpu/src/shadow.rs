@@ -58,6 +58,12 @@ mod objdirect;
 /// `LARP_OBJECT_DIRECT`'s line with the frame line, when in use.
 pub(crate) fn object_direct_line(frames: f64) {
     objdirect::line(frames);
+    let count = PARTS.swap(0, Ordering::Relaxed);
+    let bytes = OMITTED.swap(0, Ordering::Relaxed);
+    if count > 0 && frames > 0.0 {
+        tracing::info!(updates = count as f64 / frames, saved_kib = bytes as f64 / frames / 1024.0,
+            "BLACK-TEA partial buffer uploads per frame");
+    }
 }
 
 /// Diagnostics, `LARP_OBJECT_DIRECT`: at a submission, the next copies
@@ -2714,8 +2720,20 @@ impl Shadow {
         // `LARP_OBJECT_DIRECT=1` (opt-in, default off): in card memory the CPU
         // maps, written in place at first use and closes ([`objdirect`]); else, or where it
         // cannot be made, as before.
-        let direct = if crate::bufobj::direct_wanted() {
-            host()?.card_mapped_buffer_as(crate::hostmem::Pool::Copies, size, true).filter(|(_, map)| !map.is_null())
+        let direct = if crate::bufobj::try_mapped_copy(len) {
+            let device = host()?;
+            static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if FAILED.load(std::sync::atomic::Ordering::Relaxed) {
+                None
+            } else {
+                let mapped = device.card_mapped_buffer_as(crate::hostmem::Pool::Copies, size, true)
+                    .filter(|(_, map)| !map.is_null());
+                if mapped.is_none() && !FAILED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    tracing::info!(supported = device.card_mapped_supported(),
+                        "BLACK-TEA mapped upload unavailable, using pooled copies");
+                }
+                mapped
+            }
         } else {
             None
         };
@@ -4434,6 +4452,12 @@ pub(crate) fn let_go_object(object: &Arc<crate::bufobj::Object>) {
 /// the next submission ([`owned_sends`]); before its first use nothing
 /// does (that use reads title memory).
 pub(crate) fn object_written(object: &Arc<crate::bufobj::Object>) -> crate::bufobj::Closed {
+    object_written_range(object, None)
+}
+
+pub(crate) fn object_written_range(
+    object: &Arc<crate::bufobj::Object>, span: Option<(u64, u64)>,
+) -> crate::bufobj::Closed {
     let start = object.start as u64;
     let shadow = {
         let map = buffers();
@@ -4444,7 +4468,12 @@ pub(crate) fn object_written(object: &Arc<crate::bufobj::Object>) -> crate::bufo
     };
     match shadow {
         Some(shadow) => {
-            owned_upload(&shadow, Upload::Written);
+            let (at, len) = span.unwrap_or((0, shadow.len));
+            if len < shadow.len {
+                PARTS.fetch_add(1, Ordering::Relaxed);
+                OMITTED.fetch_add(shadow.len - len, Ordering::Relaxed);
+            }
+            upload_range(&shadow, Upload::Written, at, len);
             crate::bufobj::Closed::Sent
         }
         None => crate::bufobj::Closed::BeforeUse,
@@ -4554,9 +4583,10 @@ pub(crate) enum Upload {
 
 /// An upload of title memory to a copy in the card's memory, waiting for
 /// the next submission ([`owned_sends`]): the caller copies `len` bytes
-/// from `offset` in `upload` to the start of `copy` ahead of the
+/// from the upload offset to the destination byte offset ahead of the
 /// submission's lists.
 pub(crate) struct OwnedSend {
+    pub(crate) at: u64,
     pub(crate) copy: Arc<Shadow>,
     pub(crate) upload: ID3D12Resource,
     pub(crate) offset: u64,
@@ -4650,11 +4680,19 @@ fn first_sends(
 /// bytes, whichever threads make them. Upload memory is made with the lock
 /// let go (`crate::staging`): the submitting thread waits for this lock.
 fn owned_upload(shadow: &Arc<Shadow>, why: Upload) {
+    upload_range(shadow, why, 0, shadow.len);
+}
+
+static PARTS: AtomicU64 = AtomicU64::new(0);
+static OMITTED: AtomicU64 = AtomicU64::new(0);
+
+fn upload_range(shadow: &Arc<Shadow>, why: Upload, at: u64, len: u64) {
+    debug_assert!(at <= shadow.len && len <= shadow.len - at);
     // `LARP_OBJECT_DIRECT`: a close's bytes written in place where the marks
     // allow it (falls through to the queued upload otherwise).
     if matches!(why, Upload::Written)
         && shadow.object_direct.is_some()
-        && let Some(write) = objdirect::begin(shadow, crate::bufobj::Sent::Close)
+        && let Some(write) = objdirect::begin(shadow, crate::bufobj::Sent::Close, at, len)
     {
         write.finish();
         return;
@@ -4662,9 +4700,9 @@ fn owned_upload(shadow: &Arc<Shadow>, why: Upload) {
     let mut made: Option<crate::staging::Made> = None;
     loop {
         let mut sends = OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner());
-        match sends.staging.cut_from(shadow.len, &mut made) {
+        match sends.staging.cut_from(len, &mut made) {
             Ok(piece) => {
-                owned_upload_held(sends, piece, shadow, why);
+                owned_upload_held(sends, piece, shadow, why, at, len);
                 // (Made for another length: dropped unlocked.)
                 drop(made);
                 return;
@@ -4700,14 +4738,15 @@ fn no_upload(shadow: &Shadow) {
 
 /// Both staging and direct mappings are write-combined. Read only from
 /// title memory, including when recording diagnostics.
-fn write_object(object: &crate::bufobj::Object, why: crate::bufobj::Sent, into: &mut [u8]) {
-    debug_assert_eq!(object.len, into.len());
+fn write_object(object: &crate::bufobj::Object, why: crate::bufobj::Sent, at: u64, into: &mut [u8]) {
+    debug_assert!(at as usize <= object.len && into.len() <= object.len - at as usize);
+    let source = (object.start + at as usize) as *const u8;
     // Diagnostics builds' check hashes what goes up: read beside,
     // not from the upload memory (write-combined).
     #[cfg(feature = "diagnostics")]
     {
         let mut beside = vec![0u8; into.len()];
-        if !crate::host::read_title(object.start as *const u8, &mut beside) {
+        if !crate::host::read_title(source, &mut beside) {
             beside.fill(0);
         }
         into.copy_from_slice(&beside);
@@ -4715,7 +4754,7 @@ fn write_object(object: &crate::bufobj::Object, why: crate::bufobj::Sent, into: 
     }
     #[cfg(not(feature = "diagnostics"))]
     {
-        if !crate::host::read_title(object.start as *const u8, into) {
+        if !crate::host::read_title(source, into) {
             into.fill(0);
         }
         crate::bufobj::sent(object, why, into);
@@ -4724,14 +4763,15 @@ fn write_object(object: &crate::bufobj::Object, why: crate::bufobj::Sent, into: 
 
 /// [`owned_upload`] with [`OWNED_SENDS`] held already (`sends`) and the
 /// piece of upload memory cut in that same section (`piece`, of
-/// `shadow.len` bytes at least).
+/// `len` bytes at least).
 fn owned_upload_held(
     mut sends: std::sync::MutexGuard<'static, Sends>,
     piece: crate::staging::Piece,
     shadow: &Arc<Shadow>,
     why: Upload,
+    at: u64,
+    len: u64,
 ) {
-    let len = shadow.len;
     let crate::staging::Piece { buffer: upload, offset, data, arena } = piece;
     // SAFETY: the upload memory's mapping, `len` bytes at least.
     let into = unsafe { std::slice::from_raw_parts_mut(data, len as usize) };
@@ -4744,7 +4784,7 @@ fn owned_upload_held(
             // A post-cut fallback can race a reserved first write. Wait for
             // its stores to drain before taking a later snapshot.
             let _writing = shadow.object_direct.as_deref().map(objdirect::Direct::lock);
-            write_object(object, why, into);
+            write_object(object, why, at, into);
         }
         None => {
             // A readback object: what goes up is what the layer left on the
@@ -4767,7 +4807,7 @@ fn owned_upload_held(
             }
         }
     }
-    sends.sends.push(OwnedSend { copy: shadow.clone(), upload, offset, len, arena });
+    sends.sends.push(OwnedSend { copy: shadow.clone(), upload, offset, at, len, arena });
     objdirect::queued(shadow);
     OWNED_WAITING.store(true, Ordering::Release);
 }
@@ -5520,7 +5560,7 @@ fn lookup(address: u64, len: u64, end: u64) -> Result<Option<Arc<Shadow>>, Uploa
             // A close will serialize on its own lock, and the submission
             // cut waits for the write even when there are no queued sends.
             let direct = if first && copy.object_direct.is_some() {
-                objdirect::begin(copy, crate::bufobj::Sent::First)
+                objdirect::begin(copy, crate::bufobj::Sent::First, 0, copy.len)
             } else {
                 None
             };
@@ -5569,7 +5609,7 @@ fn lookup(address: u64, len: u64, end: u64) -> Result<Option<Arc<Shadow>>, Uploa
             drop(map);
             match (direct, sends) {
                 (Some(write), _) => write.finish(),
-                (_, Some((sends, piece))) => owned_upload_held(sends, piece, copy, Upload::First),
+                (_, Some((sends, piece))) => owned_upload_held(sends, piece, copy, Upload::First, 0, copy.len),
                 _ => {}
             }
             if let Some(old) = old {

@@ -116,7 +116,7 @@ class Wizard : Window {
             string adapter=await Task.Run(()=>Install.Gpu());
             gpu.Text=adapter;
             bool vodka=File.Exists(Install.VodkaConfig);
-            line.Text=vodka?"VODKA detected. Review save import and cache reuse on the Launch page.":"You can select your game and a trusted runtime folder after installation.";
+            line.Text=vodka?"VODKA detected. Open Saves & cache to import your progress.":"After setup, choose Game folder and Install missing. No previous runtime folder is needed.";
             var needs=new System.Collections.Generic.List<string>();
             if(!Install.HasDesktop)needs.Add(".NET 8 Desktop");
             if(!Install.HasVC)needs.Add("Visual C++ x64");
@@ -125,7 +125,7 @@ class Wizard : Window {
             missing=await Task.Run(()=>Install.Missing(adapter));
 #if FIXTURE
             gpu.Text="NVIDIA RTX   /   Microsoft runtimes ready";
-            line.Text="VODKA detected. Review save import and cache reuse on the Launch page.";
+            line.Text="VODKA detected. Open Saves & cache to import your progress.";
             missing=new[]{"D3D12","DLSS","Streamline"};
 #endif
             if(missing.Length==0){graphics.Visibility=Visibility.Collapsed;gpu.Text+="   /   Graphics files found";}
@@ -157,7 +157,7 @@ class Wizard : Window {
             bool ready=Install.HasDesktop&&Install.HasVC;
             cancel.Content="Close";main.Content="Open launcher";
             status.Text=note??(!ready?"Install the missing Microsoft runtimes before playing.":
-                packages.Length!=missing.Length?"Choose Runtime folder in the launcher before playing.":"Your launcher is ready.");
+                packages.Length!=missing.Length?"Open the launcher and choose Install missing or Use local runtimes.":"Your launcher is ready.");
             main.IsEnabled=ready;
         }catch(Exception e){caption.Text="SETUP PAUSED";status.Text=e.Message;main.Content="Retry";main.IsEnabled=options.IsEnabled=true;}
         finally {busy=false;browse.IsEnabled=!done;cancel.IsEnabled=true;}

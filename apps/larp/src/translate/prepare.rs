@@ -453,6 +453,66 @@ fn unresolved_reason<'a>(bytes: &[u8], original: &'a str) -> &'a str {
     original
 }
 
+// A successful offline compute check is an optional driver warm-up.
+// Always resolve the actual shader and replacements before looking it up.
+// Gameplay still creates real pipelines and Full always rechecks everything.
+struct WarmChecks {
+    prior: HashSet<blake3::Hash>,
+    passed: Mutex<Vec<blake3::Hash>>,
+    reused: std::sync::atomic::AtomicUsize,
+    path: PathBuf,
+    prefix: blake3::Hasher,
+}
+
+impl WarmChecks {
+    fn open(path: PathBuf, identity: &str) -> Self {
+        let mut prefix = blake3::Hasher::new();
+        prefix.update(b"black-tea.compute-warm.v1\0");
+        prefix.update(identity.as_bytes());
+        let prior = std::fs::metadata(&path).ok().filter(|m| m.len() <= 8 * 1024 * 1024)
+            .and_then(|_| std::fs::read(&path).ok()).filter(|data| data.len() % 32 == 0)
+            .map(|data| data.chunks_exact(32).map(|c| blake3::Hash::from_bytes(c.try_into().unwrap())).collect())
+            .unwrap_or_default();
+        Self { prior, passed: Mutex::default(), reused: Default::default(), path, prefix }
+    }
+
+    fn key(&self, source: blake3::Hash, dxil: &[u8]) -> blake3::Hash {
+        self.prefix.clone().update(source.as_bytes()).update(dxil).finalize()
+    }
+
+    fn save(self) {
+        let mut entries = self.passed.into_inner().unwrap();
+        entries.sort_unstable_by_key(|k| *k.as_bytes());
+        entries.dedup();
+        let data: Vec<u8> = entries.iter().flat_map(|k| k.as_bytes().iter().copied()).collect();
+        let tmp = self.path.with_extension(format!("{}.tmp",std::process::id()));
+        if let Err(error) = std::fs::write(&tmp, data).and_then(|_| std::fs::rename(&tmp, &self.path)) {
+            let _ = std::fs::remove_file(tmp);
+            tracing::warn!(%error, "could not save offline compute warm-up hints");
+        }
+        println!("warm checks  {} repeated compute checks avoided, {} known good", self.reused.into_inner(), entries.len());
+    }
+}
+
+#[test]
+fn warm_checks_require_the_same_device_and_resolved_program() {
+    let path = std::env::temp_dir().join(format!("tea-warm-{}.bin", std::process::id()));
+    let first = WarmChecks::open(path.clone(), "gpu1-driver1");
+    let source = blake3::hash(b"container");
+    let k = first.key(source,b"old");
+    lock(&first.passed).push(k);
+    first.save();
+    let next = WarmChecks::open(path.clone(), "gpu1-driver1");
+    assert!(next.prior.contains(&next.key(source,b"old")));
+    assert!(!next.prior.contains(&next.key(source,b"new")));
+    assert!(!next.prior.contains(&next.key(blake3::hash(b"other"),b"old")));
+    let changed = WarmChecks::open(path.clone(), "gpu1-driver2");
+    assert!(!changed.prior.contains(&changed.key(source,b"old")));
+    std::fs::write(&path, [1u8; 31]).unwrap();
+    assert!(WarmChecks::open(path.clone(), "gpu1-driver1").prior.is_empty());
+    let _ = std::fs::remove_file(path);
+}
+
 pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usize>) -> Result<()> {
     let failures_before = larp_gpu::shader_cache::store_failures();
     let pipelines = mode != PrepareMode::Fast;
@@ -501,6 +561,9 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
     } else {
         HashSet::new()
     };
+    let checks = larp_gpu::pipeline::preparation_identity()
+        .filter(|_| mode == PrepareMode::Balanced)
+        .map(|id| WarmChecks::open(cache_dir.join("tea-compute-v1.bin"), id));
     let history = start.elapsed();
     let mut blocked = Duration::ZERO;
     let ((total, hashing), discovery) = std::thread::scope(|scope| -> Result<_> {
@@ -538,16 +601,26 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
                     {
                         shader = larp_gpu::pipeline::shader_for_preparation(&bytes, name, shader);
                         if let Ok(s) = &shader {
-                            check = mode.check_resolved(s.stage, used, mesh_support, || {
-                                let result = check_pipeline(device, name, s, &mut stubs);
-                                #[cfg(feature = "diagnostics")]
-                                if let Err(error) = &result
-                                    && rejection_samples.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 4
-                                {
-                                    tracing::debug!(container = name, stage = ?s.stage, %error, "shader preparation: pipeline check failed");
-                                }
-                                result.is_ok()
-                            });
+                            let hint = checks.as_ref().filter(|_| s.stage == HwStage::Cs)
+                                .map(|cache| (cache, cache.key(hash, &s.dxil)));
+                            if let Some((cache, key)) = hint.filter(|(cache, key)| cache.prior.contains(key)) {
+                                cache.reused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                lock(&cache.passed).push(key);
+                            } else {
+                                check = mode.check_resolved(s.stage, used, mesh_support, || {
+                                    let result = check_pipeline(device, name, s, &mut stubs);
+                                    #[cfg(feature = "diagnostics")]
+                                    if let Err(error) = &result
+                                        && rejection_samples.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 4
+                                    {
+                                        tracing::debug!(container = name, stage = ?s.stage, %error, "shader preparation: pipeline check failed");
+                                    }
+                                    if result.is_ok() && let Some((cache, key)) = hint {
+                                        lock(&cache.passed).push(key);
+                                    }
+                                    result.is_ok()
+                                });
+                            }
                         }
                     }
                     pipeline_time = before.elapsed();
@@ -584,6 +657,7 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
         println!("prepared     0/0 shaders (no shader containers found)");
         return Ok(());
     }
+    if let Some(checks) = checks { checks.save(); }
     let s = stats.into_inner().unwrap();
     if s.unsupported_mesh != 0 {
         eprintln!(

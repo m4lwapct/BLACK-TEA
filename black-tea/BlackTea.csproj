@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>BLACK-TEA</AssemblyName>
     <RootNamespace>BlackTea</RootNamespace>
-    <Version>0.8.1</Version>
+    <Version>0.8.5</Version>
     <PlatformTarget>x64</PlatformTarget>
     <ApplicationIcon>tea.ico</ApplicationIcon>
     <NuGetAudit>false</NuGetAudit>
@@ -16,5 +16,6 @@
     <Resource Include="fps.png;timing.png;pipelines.png;RedTea.png" />
     <EmbeddedResource Include="catalog.tsv" />
     <EmbeddedResource Include="bindings.txt" />
+    <EmbeddedResource Include="runtimes.json" />
   </ItemGroup>
 </Project>

@@ -163,11 +163,35 @@ struct Params {
 const CONSTANTS: u32 = (size_of::<Params>() / 4) as u32;
 const _: () = assert!(CONSTANTS == 4);
 
+// The shader uses 0 for balanced, 1 for the rc.4 response and 2 for strong.
+fn noise_mode() -> u32 {
+    static MODE: OnceLock<u32> = OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("BLACK_TEA_NOISE").as_deref() {
+        Ok("1") => 0,
+        Ok("2") => 2,
+        _ => 1,
+    })
+}
+
+fn fsr_filter() -> bool {
+    static FSR_FILTER: OnceLock<bool> = OnceLock::new();
+    *FSR_FILTER.get_or_init(|| std::env::var("BLACK_TEA_FSR_DENOISE").as_deref() == Ok("1") && noise_mode() != 1)
+}
+
 static NATIVE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static NATIVE_DISPATCHES: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn native_dispatches() -> u64 { NATIVE_DISPATCHES.load(Relaxed) }
 const SCALED_HDR: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/scaled-hdr.dxil"));
 const NATIVE_HDR: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native-hdr.dxil"));
+const ORIGINAL_NATIVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/original-native.dxil"));
+const ORIGINAL_SCALED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/original-scaled.dxil"));
+
+fn kernels(noise: u32) -> (&'static [u8], &'static [u8]) {
+    match noise {
+        1 => (ORIGINAL_NATIVE, ORIGINAL_SCALED),
+        _ => (NATIVE_HDR, SCALED_HDR),
+    }
+}
 
 const SHADER_BODY: &str = r#"
 cbuffer Params : register(b0) {
@@ -583,20 +607,24 @@ impl Pass {
 
     fn make(&self, device: &ID3D12Device, mode: Mode, hdr: bool) -> windows::core::Result<ID3D12PipelineState> {
         let tile = mode == Mode::Rcas && hdr && rcas_tile_enabled();
-        if tile && std::env::var("BLACK_TEA_NATIVE_HDR").as_deref() == Ok("1") {
-            if !NATIVE_HDR.is_empty() {
-                match self.pipeline_from_code(device, NATIVE_HDR) {
+        if (tile && std::env::var("BLACK_TEA_NATIVE_HDR").as_deref() == Ok("1"))
+            || (fsr_filter() && mode == Mode::Rcas && hdr)
+        {
+            let (native, scaled) = kernels(noise_mode());
+            if !native.is_empty() {
+                match self.pipeline_from_code(device, native) {
                     Ok(pso) => {
                         // Compile both variants once so the first mode switch
                         // does not stall the host on a new compute PSO.
                         self.scaled.get_or_init(|| {
-                            if SCALED_HDR.is_empty() { return None; }
-                            self.pipeline_from_code(device, SCALED_HDR).map_err(|e| {
+                            if scaled.is_empty() { return None; }
+                            self.pipeline_from_code(device, scaled).map_err(|e| {
                                 tracing::warn!(error = %e, "scaled HDR detail unavailable, using native detail");
                             }).ok()
                         });
                         NATIVE_ACTIVE.store(true, Relaxed);
-                        tracing::info!(bytes = NATIVE_HDR.len(), "BLACK-TEA native HDR detail pipeline ready");
+                        tracing::info!(bytes = native.len(), noise = noise_mode(),
+                            "BLACK-TEA HDR detail pipeline ready");
                         return Ok(pso);
                     }
                     Err(e) => tracing::warn!(error = %e, "native HDR pipeline refused, falling back to tiled RCAS"),
@@ -700,7 +728,7 @@ impl Pass {
             filter,
             space = if hdr { "linear HDR" } else { "SDR" },
             strength = strength(),
-            "sharpening: {} on DLSS's picture; scratch target made",
+            "sharpening: {} on the upscaled picture; scratch target made",
             filter,
         );
         *copy = Some(made.clone());
@@ -731,18 +759,39 @@ pub(crate) fn prepare_dlss_target(output: *mut c_void, hdr: bool) -> Option<(ID3
     LAST_DLSS.store(crate::frame::current().max(1), Relaxed);
     HDR.store(hdr, Relaxed);
     let strength = strength();
-    if strength <= 0.0 || GIVEN_UP.get().is_some() {
+    let mode = mode();
+    let noise_only = hdr && mode == Mode::Rcas && noise_mode() != 1 && rcas_tile_enabled();
+    if (strength <= 0.0 && !noise_only) || GIVEN_UP.get().is_some() {
         return None;
     }
-    let mode = mode();
     // SAFETY: the host texture of the title's output, alive through this call.
     let output = unsafe { ID3D12Resource::from_raw_borrowed(&output) }?;
     let host = crate::host::host()?;
     let pass = pass(&host.device)?;
     let _pipeline = pass.pipeline(&host.device, mode, hdr)?;
+    if strength <= 0.0 && !NATIVE_ACTIVE.load(Relaxed) { return None; }
     // SAFETY: a live resource.
     let desc = unsafe { output.GetDesc() };
     pass.copy(&host.device, &desc, mode, hdr).map(|src| (src, strength, mode))
+}
+
+/// FSR keeps its SDK sharpening. Use only the luminance filter after it,
+/// on a checked linear-HDR UAV with a full-size, single-slice view. Any
+/// rejected layout, allocation or PSO leaves the original SDK output in use.
+pub(crate) fn fsr_target(out: &ID3D12Resource, size: [u32; 2]) -> Option<ID3D12Resource> {
+    if !fsr_filter() || GIVEN_UP.get().is_some() { return None; }
+    // SAFETY: a live output resource supplied by the dispatch.
+    let d = unsafe { out.GetDesc() };
+    if d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || d.DepthOrArraySize != 1 ||
+       d.SampleDesc.Count != 1 || d.MipLevels != 1 ||
+       d.Flags.0 & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0 == 0 ||
+       d.Format != DXGI_FORMAT_R16G16B16A16_FLOAT ||
+       d.Width != u64::from(size[0]) || d.Height != size[1] { return None; }
+    let host = crate::host::host()?;
+    let p = pass(&host.device)?;
+    p.pipeline(&host.device, Mode::Rcas, true)?;
+    if !NATIVE_ACTIVE.load(Relaxed) { return None; }
+    p.copy(&host.device, &d, Mode::Rcas, true)
 }
 
 /// Runs RCAS or CAS sharpening reading directly from `src` (which DLSS just
@@ -758,9 +807,8 @@ pub(crate) fn record_from(
     mode: Mode,
     scaled_sr: bool,
 ) {
-    if GIVEN_UP.get().is_some() {
-        return;
-    }
+    // A previously prepared scratch image must still reach the output
+    // if a different size failed allocation on a concurrent recording.
     // SAFETY: the host texture of the title's output, alive through this call.
     let Some(output) = (unsafe { ID3D12Resource::from_raw_borrowed(&output) }) else { return };
     let Some(host) = crate::host::host() else { return };
@@ -776,7 +824,7 @@ pub(crate) fn record_from(
     // SAFETY: a live resource.
     let desc = unsafe { output.GetDesc() };
     let (width, height) = (desc.Width as u32, desc.Height);
-    let params = Params { width, height, strength, _pad: 0 };
+    let params = Params { width, height, strength, _pad: noise_mode() };
     let slot = pass.next.fetch_add(1, Relaxed) % (VIEWS / 2) * 2;
     #[cfg(feature = "replay")]
     let live = if mode == Mode::Rcas && hdr && !rcas_tile_enabled() {
@@ -794,6 +842,7 @@ pub(crate) fn record_from(
     };
     let [src_to_srv, src_to_uav] = crate::barriers::around(src, FIRST, LAYOUT_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE);
     let zone_name = match mode {
+        Mode::Rcas if fsr_filter() => "layer: FSR HDR noise reduction",
         Mode::Rcas => "layer: AMD RCAS sharpening of DLSS's picture",
         Mode::Cas => "layer: AMD CAS sharpening of DLSS's picture",
     };
@@ -910,6 +959,8 @@ pub fn status() -> String {
             format!("{} on DLSS's picture ({space}).", mode().label())
         }
         crate::dlss::DLSS => format!("{} on DLSS's picture.", mode().label()),
+        crate::dlss::FSR if fsr_filter() && NATIVE_DISPATCHES.load(Relaxed) > 0 =>
+            "FSR sharpening with HDR noise reduction.".to_owned(),
         crate::dlss::FSR => "FSR's own sharpening (RCAS).".to_owned(),
         _ => "The title's own upscaler is not sharpened.".to_owned(),
     }
@@ -1572,6 +1623,7 @@ mod tests {
             let previous_native = std::env::var_os("TEA_PREVIOUS_NATIVE_HDR");
             let scaled_exact = std::env::var_os("TEA_EXACT_SCALED").is_some();
             let exact = scaled_exact || std::env::var_os("TEA_EXACT_HDR").is_some();
+            let noise = std::env::var_os("TEA_NOISE_HDR").is_some();
             let strands = std::env::var_os("TEA_STRAND_HDR").is_some();
             let shadows = strands || std::env::var_os("TEA_SHADOW_HDR").is_some();
             if exact || shadows {
@@ -1589,7 +1641,9 @@ mod tests {
             let candidate = std::env::var_os("TEA_TEST_NATIVE_HDR").map(|path| {
                 let code = if path == "embedded" {
                     assert!(!NATIVE_HDR.is_empty());
-                    if shadows || scaled_exact { SCALED_HDR.to_vec() } else { NATIVE_HDR.to_vec() }
+                    let test_mode = std::env::var("TEA_NOISE_MODE").ok().and_then(|v|v.parse().ok()).unwrap_or(0);
+                    let (native, scaled) = kernels(test_mode);
+                    if shadows || scaled_exact { scaled.to_vec() } else { native.to_vec() }
                 } else {
                     std::fs::read(path).expect("native HDR test bytecode")
                 };
@@ -1689,6 +1743,7 @@ mod tests {
                 if matches!(size, HIT | CHART) {
                     detail_tests::fill(size, &mut src_bytes, row_pitch);
                 }
+                if noise && size == CHART { detail_tests::noise_data(&mut src_bytes,row_pitch); }
                 if shadows && size == CHART {
                     if strands { detail_tests::strand_data(&mut src_bytes, row_pitch); } else { detail_tests::fence_data(&mut src_bytes, row_pitch); }
                 }
@@ -1771,7 +1826,8 @@ mod tests {
                     crate::host::transition(&dst_tiled, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
                 ]);
 
-                let params = Params { width: c.width, height: c.height, strength: c.strength, _pad: 0 };
+                let test_mode = std::env::var("TEA_NOISE_MODE").ok().and_then(|v|v.parse::<u32>().ok()).unwrap_or(0);
+                let params = Params { width: c.width, height: c.height, strength: c.strength, _pad: test_mode };
                 let (pso_a, pso_b) = match size {
                     HIT => (&hit_pass, hit_ref.as_ref().or(same_hit.as_ref()).unwrap_or(&hit_pass)),
                     CHART | FABRIC => (measured, reference.as_ref().unwrap_or(&pso_hdr_tiled)),
@@ -1785,9 +1841,12 @@ mod tests {
                 list.SetComputeRootSignature(&pass.root);
                 list.SetComputeRoot32BitConstants(0, CONSTANTS, (&raw const params).cast(), 0);
 
-                let embedded = std::env::var("TEA_TEST_NATIVE_HDR").as_deref() == Ok("embedded");
+                // Both native DXIL files use 16x16, including an external baseline.
+                // Dispatching the old shader at 8x8 launched four times as many groups.
                 let dispatch = |pso: &ID3D12PipelineState| {
-                    let dim = if embedded && std::ptr::eq(pso, measured) { NATIVE_DIM } else { GROUP_DIM };
+                    let native = (candidate.is_some() && std::ptr::eq(pso, measured))
+                        || (previous_native.is_some() && reference.as_ref().is_some_and(|r| std::ptr::eq(pso,r)));
+                    let dim = if native { NATIVE_DIM } else { GROUP_DIM };
                     list.Dispatch(c.width.div_ceil(dim), c.height.div_ceil(dim), 1);
                 };
                 if size == BENCH {
@@ -1875,14 +1934,17 @@ mod tests {
                     detail_tests::verify_hits(ref_bytes, row_pitch, hit_ref.as_ref().map(|_| tiled_bytes));
                 }
                 if size == FABRIC && !exact && !shadows {
-                    detail_tests::fabric_error(ref_bytes, tiled_bytes, &src_bytes, row_pitch, reference.is_some());
+                    detail_tests::fabric_error(ref_bytes, tiled_bytes, &src_bytes, row_pitch, reference.is_some(), previous_native.is_some());
                 }
                 if size == CHART && shadows {
                     if strands { detail_tests::verify_strands(ref_bytes, tiled_bytes, &src_bytes, row_pitch); } else { detail_tests::verify_fence(ref_bytes, tiled_bytes, &src_bytes, row_pitch); }
                 }
                 // The native chart has a different transfer function than scaled
                 // HDR. Compare every scaled pixel to the prior scaled PSO below.
-                if size == CHART && !shadows && !scaled_exact {
+                if size == CHART && noise {
+                    detail_tests::verify_noise(ref_bytes,tiled_bytes,&src_bytes,row_pitch);
+                }
+                if size == CHART && !shadows && !scaled_exact && !noise {
                     detail_tests::verify_detail(ref_bytes, tiled_bytes, row_pitch, reference.is_some(), previous_native.is_some());
                 }
 

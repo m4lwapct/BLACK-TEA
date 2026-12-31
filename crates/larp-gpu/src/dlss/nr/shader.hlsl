@@ -138,6 +138,20 @@ void encode_pass(uint2 tid) {
         g_dst[tid] = float4(c, 1.0);
         return;
     }
+    // At 200% locate all four subpixel centres in linear light. Repeating
+    // each source texel 2x2 would give the model a block grid instead.
+    [branch] if (g_work_w == 2 * g_src_w && g_work_h == 2 * g_src_h) {
+        float2 pos = (float2(tid) + 0.5) * 0.5 - 0.5;
+        int2 at = int2(floor(pos));
+        float2 f = frac(pos);
+        float3 a = decode(load_src(at).rgb);
+        float3 b = decode(load_src(at + int2(1, 0)).rgb);
+        float3 c = decode(load_src(at + int2(0, 1)).rgb);
+        float3 d = decode(load_src(at + int2(1, 1)).rgb);
+        float3 lin = lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+        g_dst[tid] = float4(linear_to_srgb(to_proxy(lin)), 1.0);
+        return;
+    }
     // Exact 2:1 downsample. Use integer texel addresses with no edge
     // clamps. Keep the four independent linear-light conversions for HDR.
     [branch] if (g_src_w == 2 * g_work_w && g_src_h == 2 * g_work_h) {
@@ -175,17 +189,26 @@ void resolve_pass(uint2 tid) {
     float3 original = decode(source.rgb);
     float3 shown;
     float3 given;
-    if (g_same_size != 0) {
-        shown = g_proxy.Load(int3(tid, 0)).rgb;
-        given = g_model.Load(int3(tid, 0)).rgb;
+    [branch] if (g_work_w == 2 * g_src_w && g_work_h == 2 * g_src_h) {
+        // Resolve all four model samples per displayed pixel before
+        // transferring the change to the original SDR or HDR picture.
+        shown = given = float3(0.0, 0.0, 0.0);
+        [unroll] for (int i = 0; i < 4; ++i) {
+            int3 p = int3(tid * 2 + uint2(i & 1, i >> 1), 0);
+            shown += srgb_to_linear(g_proxy.Load(p).rgb) * 0.25;
+            given += srgb_to_linear(g_model.Load(p).rgb) * 0.25;
+        }
+    } else if (g_same_size != 0) {
+        shown = srgb_to_linear(g_proxy.Load(int3(tid, 0)).rgb);
+        given = srgb_to_linear(g_model.Load(int3(tid, 0)).rgb);
     } else {
         float2 uv = (float2(tid) + 0.5) / float2(g_src_w, g_src_h);
-        shown = g_proxy.SampleLevel(g_linear, uv, 0).rgb;
-        given = g_model.SampleLevel(g_linear, uv, 0).rgb;
+        shown = srgb_to_linear(g_proxy.SampleLevel(g_linear, uv, 0).rgb);
+        given = srgb_to_linear(g_model.SampleLevel(g_linear, uv, 0).rgb);
     }
     float3 before = max(original, 0.0);
     float3 result =
-        (before + K) * (srgb_to_linear(given) + K) / (srgb_to_linear(shown) + K) - K;
+        (before + K) * (given + K) / (shown + K) - K;
     if (g_hdr != 0) {
         // Brightening is held to `g_max_ratio` of the pixel's light (plus
         // a floor): a highlight in a part the model brightened as a whole.

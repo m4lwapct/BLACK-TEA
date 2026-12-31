@@ -177,6 +177,7 @@ pub(crate) fn glyph(c: char) -> [[bool; 2 * WIDTH]; 2 * HEIGHT] {
 // The system font stays on the user's machine. Keep only the coverage masks,
 // never a GDI handle, and fall back to the built-in font on minimal systems.
 pub(super) struct Ink {
+    pub(super) advance: u32,
     x: i32,
     y: i32,
     width: usize,
@@ -185,6 +186,13 @@ pub(super) struct Ink {
 }
 
 impl Ink {
+    #[cfg(test)]
+    pub(super) fn last_ink_column(&self) -> u32 {
+        let last = self.data.chunks_exact(self.pitch).filter_map(|row|
+            row[..self.width].iter().rposition(|&a| a > 0)).max().unwrap();
+        (self.x + last as i32) as u32
+    }
+
     pub(super) fn paint(&self, pixels: &mut [[u8; 3]], stride: u32, x: u32, y: u32, colour: [u8; 3]) {
         let left = x as i32 + self.x;
         let top = y as i32 + self.y;
@@ -220,8 +228,8 @@ fn masks(cell: i32) -> Vec<Option<Ink>> {
     unsafe {
         let dc = CreateCompatibleDC(None);
         if dc.is_invalid() { return vec![]; }
-        let font = CreateFontW(-(cell*7/4), cell, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET,
-            OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, 0, windows::core::w!("Consolas"));
+        let font = CreateFontW(-((cell*5+1)/3), 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET,
+            OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, 0, windows::core::w!("Segoe UI"));
         if font.is_invalid() { let _ = DeleteDC(dc); return vec![]; }
         let old = SelectObject(dc, HGDIOBJ(font.0));
         let mut matrix = MAT2::default();
@@ -239,8 +247,8 @@ fn masks(cell: i32) -> Vec<Option<Ink>> {
             if bytes == 0 || bytes > buf.len() { return None; }
             let width = glyph.gmBlackBoxX as usize;
             let pitch = (width+3) & !3;
-            if width == 0 || width > cell as usize + 2 || pitch * glyph.gmBlackBoxY as usize != bytes { return None; }
-            Some(Ink { x: glyph.gmptGlyphOrigin.x, y: baseline - glyph.gmptGlyphOrigin.y,
+            if width == 0 || width > cell as usize * 3 + 4 || pitch * glyph.gmBlackBoxY as usize != bytes { return None; }
+            Some(Ink { advance: glyph.gmCellIncX.max(1) as u32, x: glyph.gmptGlyphOrigin.x, y: baseline - glyph.gmptGlyphOrigin.y,
                 width, pitch, data: buf[..bytes].to_vec() })
         }).collect();
         let _ = SelectObject(dc, old);
@@ -253,6 +261,7 @@ fn masks(cell: i32) -> Vec<Option<Ink>> {
 #[test]
 fn native_masks_are_cached_and_contain_antialiased_edges() {
     for cell in [9, 12, 15, 24] {
+        assert!(ink('W', cell).unwrap().advance > ink('i', cell).unwrap().advance);
         let a = ink('A', cell).unwrap();
         assert!(std::ptr::eq(a, ink('A', cell).unwrap()));
         assert!(a.data.iter().any(|a| (1..64).contains(a)));

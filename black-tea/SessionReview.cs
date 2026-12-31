@@ -19,7 +19,8 @@ record SessionReview(string Name, Report? Stats, List<double> History, bool Devi
         return fault.Success?$"Game access violation at +{fault.Groups[1].Value} ({fault.Groups[2].Value} {fault.Groups[3].Value}). See Logs.":null;
     }
     internal bool IndirectStopped {get;init;}
-    internal static bool IsDeviceFailure(string text) => text.Contains("host GPU device removed",StringComparison.OrdinalIgnoreCase)
+    internal static bool IsDeviceFailure(string text) => text.Contains("BLACK-TEA GPU fault frame=",StringComparison.Ordinal)
+        || text.Contains("host GPU device removed",StringComparison.OrdinalIgnoreCase)
         || text.Contains("host GPU failure",StringComparison.OrdinalIgnoreCase)
         || text.Contains("0x887A0005",StringComparison.OrdinalIgnoreCase)
         || text.Contains("0x887A0006",StringComparison.OrdinalIgnoreCase)
@@ -52,6 +53,7 @@ record SessionReview(string Name, Report? Stats, List<double> History, bool Devi
             }
             if(line.StartsWith("BLACK-TEA ") && Regex.Match(line,@"\| (Stable|Fast|Recovery|Adaptive) \| Cap ") is { Success:true } mode)
                 policy=(line.StartsWith($"BLACK-TEA {Engine.ReleaseVersion} ",StringComparison.Ordinal)
+                    || line.StartsWith("BLACK-TEA 0.8.1 ",StringComparison.Ordinal)
                     || line.StartsWith("BLACK-TEA 0.8.0 ",StringComparison.Ordinal)
                     || Regex.IsMatch(line,@"^BLACK-TEA 0\.7\.0-rc\.(?:[3-9]|1\d|2\d) ")) && mode.Groups[1].Value=="Stable"
                     ?(line.EndsWith(" | Focus GIVE ME BEST")?"GIVE ME BEST":line.EndsWith(" | Focus ULTRA")?"ULTRA":line.EndsWith(" | Focus FPS")?"FPS":line.EndsWith(" | Focus Graphics")?"Graphics":line.EndsWith(" | Focus Ultra")?"Ultra":"Balanced")

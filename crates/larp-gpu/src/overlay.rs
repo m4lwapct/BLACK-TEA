@@ -195,10 +195,10 @@ pub(crate) fn shown() -> bool {
 const CELL_W: u32 = 12;
 const GLYPH_H: u32 = 18;
 /// Rows' heights before scaling, and the panel's margin.
-const ROW_H: u32 = 26;
-const TITLE_H: u32 = 34;
+const ROW_H: u32 = 32;
+const TITLE_H: u32 = 60;
 const RULE_H: u32 = 12;
-const MARGIN: u32 = 20;
+const MARGIN: u32 = 24;
 
 /// How a panel is drawn: the scale of its pixels, and its spacing before
 /// scaling.
@@ -222,7 +222,7 @@ impl Look {
 
     /// The corner and top banner panels: closer set, with a crisp launcher card border.
     fn corner(scale: f32) -> Look {
-        Look { scale, margin: 12, row: 22, border: true }
+        Look { scale, margin: 12, row: 25, border: true }
     }
 
     /// A length before scaling, in the picture's pixels.
@@ -269,19 +269,19 @@ fn parse_hex_rgb(value: &str) -> Option<[u8; 3]> {
 
 impl OverlayPalette {
     const EMBER: Self = Self {
-        bg: [0x10, 0x08, 0x0b],
-        bg_elevated: [0x37, 0x0d, 0x16],
-        surface: [0x27, 0x10, 0x15],
-        surface_hover: [0x54, 0x15, 0x21],
-        border: [0x67, 0x18, 0x24],
-        border_strong: [0xc0, 0x22, 0x36],
-        fg: [0xff, 0xf5, 0xf5],
-        fg_muted: [0xe7, 0xc8, 0xcd],
-        fg_subtle: [0xc6, 0x95, 0x9d],
-        accent: [0xff, 0x49, 0x58],
-        ok: [0xff, 0x91, 0x9a],
-        warn: [0xff, 0xb7, 0x9c],
-        danger: [0xff, 0x59, 0x64],
+        bg: [0x10, 0x11, 0x16],
+        bg_elevated: [0x1c, 0x1d, 0x26],
+        surface: [0x23, 0x24, 0x2e],
+        surface_hover: [0x3d, 0x26, 0x30],
+        border: [0x30, 0x31, 0x3e],
+        border_strong: [0x45, 0x46, 0x58],
+        fg: [0xff, 0xfa, 0xfb],
+        fg_muted: [0xbf, 0xc1, 0xce],
+        fg_subtle: [0xa3, 0xa6, 0xb8],
+        accent: [0xff, 0x58, 0x6d],
+        ok: [0x6d, 0xdf, 0xc1],
+        warn: [0xff, 0xbd, 0x83],
+        danger: [0xff, 0x52, 0x68],
     };
 
     const OBSIDIAN: Self = Self {
@@ -466,6 +466,7 @@ fn tone(t: Tone) -> [u8; 3] {
 
 fn row_height(band: &Band, look: &Look) -> u32 {
     match band {
+        Band::Title if look.margin != MARGIN => 34,
         Band::Title => TITLE_H,
         Band::Rule => RULE_H,
         Band::Bars(_) | Band::Head => 2 * look.row,
@@ -541,7 +542,7 @@ pub(crate) struct Picture {
 /// Optional offscreen test fixtures. Two little-endian dimensions followed by RGB24.
 #[cfg(test)]
 pub(crate) fn check_corner(panel: &Panel, name: &str) {
-    let image = raster(panel, Look::corner(1.0));
+    let image = raster(panel, if name == "menu" { Look::menu(1.0) } else { Look::corner(1.0) });
     assert_eq!(image.pixels.len(), (image.width * image.height) as usize);
     assert!(image.pixels.iter().any(|pixel| *pixel == accent_rgb()));
     if let Some(dir) = std::env::var_os("BLACK_TEA_TEST_CAPTURE") {
@@ -579,23 +580,36 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         fill(0, 0, one, height, p.border_strong);
         fill(width - one, 0, width, height, p.border_strong);
     }
+    let menu = look.margin == MARGIN;
+    let pill = |fill: &mut dyn FnMut(u32, u32, u32, u32, [u8; 3]), l: u32, t: u32, r: u32, b: u32, color| {
+        let radius = px(8).min(b.saturating_sub(t)/2).min(r.saturating_sub(l)/2);
+        for line in t..b {
+            let d = radius.saturating_sub((line-t).min(b-line-1)) as f32 - 0.5;
+            let inset = if d > 0.0 { (radius as f32 - ((radius*radius) as f32-d*d).sqrt()).round() as u32 } else { 0 };
+            fill(l+inset, line, r.saturating_sub(inset), line+1, color);
+        }
+    };
     let mut y = top(panel, &look);
     // Text, drawn once the bands are down: column, top before scaling, the
     // glyphs' size (1, or 2 for a head row's first span), text, colour.
-    let mut texts: Vec<(u32, u32, u32, &str, [u8; 3])> = Vec::new();
+    let mut texts = Vec::new();
     for (row_index, row) in panel.rows.iter().enumerate() {
         let rh = row_height(&row.band, &look);
         let (y0, y1) = (px(y), px(y + rh));
         match &row.band {
             Band::Title => {
-                fill(one, y0, width - one, y1, p.bg_elevated);
+                let glow = blend(p.bg_elevated, p.accent, 0.16);
+                for x in one..width-one {
+                    let k = x as f32 / width as f32;
+                    fill(x, y0, x+1, y1, blend(glow, p.bg, (k * 1.5).min(1.0)));
+                }
                 fill(one, y1.saturating_sub(one), width - one, y1, p.border);
             }
             Band::Selected | Band::Slider { selected: true, .. } => {
                 let left = px(look.margin / 2);
                 let right = width.saturating_sub(left);
-                fill(left, y0, right, y1, p.selected_band());
-                fill(left, y0, left + px(3).max(1), y1, p.accent);
+                pill(&mut fill, left, y0, right, y1, p.selected_band());
+                pill(&mut fill, left+px(8), y0+px(6), left+px(12), y1.saturating_sub(px(6)), p.accent);
             }
             Band::Rule => {
                 let line = px(y + rh / 2);
@@ -613,9 +627,17 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                 }
                 let shown = bars.len().min(((right - left) / 3) as usize);
                 let mut x = right - shown as u32 * 3;
+                let mut last = None;
                 for &(tall, tone_of) in &bars[bars.len() - shown..] {
                     let bar = (u32::from(tall) * (rh - 2) / 255).max(u32::from(tall > 0));
-                    fill(px(x), px(base - bar), px(x + 2), px(base), tone(tone_of));
+                    let curr = px(base - bar);
+                    let prev = last.unwrap_or(curr);
+                    let color = tone(tone_of);
+                    let tint = blend(p.bg, color, 0.15);
+                    fill(px(x), curr, px(x+3), px(base), tint);
+                    fill(px(x), curr, px(x+3), curr+one*2, color);
+                    fill(px(x), curr.min(prev), px(x)+one, curr.max(prev)+one, color);
+                    last = Some(curr);
                     x += 3;
                 }
                 y += rh;
@@ -641,13 +663,17 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                 continue;
             }
             Band::Head => {
-                fill(one, y0, width - one, y1, p.bg_elevated);
+                let glow = blend(p.bg_elevated, p.accent, 0.16);
+                for x in one..width-one {
+                    let k = x as f32 / width as f32;
+                    fill(x, y0, x+1, y1, blend(glow, p.bg, (k * 1.5).min(1.0)));
+                }
                 fill(one, y0, px(4).max(one), y1, p.accent);
             }
             Band::Plain | Band::Slider { selected: false, .. } => {
-                if row_index % 2 == 1 {
-                    let edge = px(look.margin / 2);
-                    fill(edge, y0, width - edge, y1, blend(p.bg, p.surface, 0.65));
+                if menu && row.spans.len() >= 3 && row_index > 1 {
+                    let edge = px(look.margin);
+                    fill(edge, y1-one, width-edge, y1, blend(p.bg, p.border, 0.56));
                 }
             }
         }
@@ -671,36 +697,57 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                 (true, _) => (1, first + 14),
                 (false, _) => (1, first),
             };
-            texts.push((u32::from(span.column), at, big, span.text.as_str(), tone(span.tone)));
+            // The column grid remains the source of truth for hit testing.
+            // Shape each run inside its own interval using native glyph advances.
+            let col = span.column;
+            let mut end = row.spans.iter().map(|s| s.column).filter(|&v| v > col).min().unwrap_or(panel.columns);
+            if let Band::Slider { start, .. } = row.band {
+                if col < start { end = end.min(start); }
+            }
+            if col >= end { continue; }
+            let start = px(look.margin + u32::from(col)*CELL_W);
+            let stop = px(look.margin + u32::from(end)*CELL_W);
+            let tab = menu && row.band == Band::Title && n > 0;
+            let status = menu && col >= 60 && matches!(span.tone, Tone::Now | Tone::Later | Tone::Fixed);
+            let mut color = tone(span.tone);
+            let mut cell = if menu && row.band == Band::Title && n == 0 { px(17) }
+                else if status || tab { px(10) } else { px(CELL_W*big) };
+            let advance = |ch: char, cell: u32| if ch == ' ' { (cell/2).max(1) }
+                else { font::ink(ch, cell).map_or(cell, |mask| mask.advance) };
+            let available = stop.saturating_sub(start + if end < panel.columns { px(5) } else { 0 });
+            let len = loop {
+                let len = span.text.chars().map(|ch| advance(ch, cell)).sum::<u32>();
+                if len <= available || cell <= 5 { break len; }
+                cell -= 1;
+            };
+            let right = !menu && !head && n > 0 && col > 0 && end == panel.columns;
+            let x = if right { stop.saturating_sub(len).max(start) } else { start };
+            let ty = if head && n != 0 { px(at) } else { (y0+y1).saturating_sub(cell*3/2)/2 };
+            if tab && matches!(span.tone, Tone::Value) {
+                pill(&mut fill, x.saturating_sub(px(15)), y0+px(12), x+len+px(15), y1.saturating_sub(px(12)), p.selected_band());
+                fill(x, y1.saturating_sub(px(3)), x+len, y1, p.accent);
+                color = p.fg;
+            } else if status {
+                pill(&mut fill, x.saturating_sub(px(10)), y0+px(4), x+len+px(10), y1.saturating_sub(px(4)), blend(p.bg, color, 0.13));
+            }
+            texts.push((x, ty, cell, span.text.as_str(), color, stop));
         }
         y += rh;
     }
-    if look.border {
-        let stripe = px(2).max(1);
-        let edge = width / 3;
-        fill(one, one, edge, one + stripe, p.accent);
-        fill(edge + stripe, one, edge + 5 * stripe, one + stripe, p.ok);
-
-    }
-    for (column, top, big, text, colour) in texts {
-        for (i, c) in text.chars().enumerate() {
-            let column = column + i as u32 * big;
-            if column + big > u32::from(panel.columns) {
-                break;
-            }
-            if c == ' ' {
-                continue;
-            }
-            let cell = px(CELL_W * big);
+    for (mut x, y0, cell, text, colour, stop) in texts {
+        for c in text.chars() {
+            if c == ' ' { x += (cell/2).max(1); continue; }
             if let Some(mask) = font::ink(c, cell) {
-                mask.paint(&mut pixels, width, px(look.margin + column * CELL_W), px(top), colour);
+                if x + mask.advance > stop { break; }
+                mask.paint(&mut pixels, width, x, y0, colour);
+                x += mask.advance;
                 continue;
             }
+            if x+cell > stop { break; }
             let glyph = font::glyph(c);
-            let left = look.margin + column * CELL_W + big;
-            // The picture's pixels for one of the glyph's.
-            let k = look.scale * big as f32;
-            let (x0, y0) = (px(left), px(top));
+            let k = cell as f32 / CELL_W as f32;
+            let x0 = x;
+            x += cell;
             // Sampling below uses the rounded origin. Rounding the far
             // edge separately can lose the final partial column or row.
             let x1 = (x0 + (glyph[0].len() as f32 * k).ceil() as u32).min(width);
@@ -1239,11 +1286,26 @@ mod theme_tests {
         let blank = raster(&panel, look);
         panel.rows[0].spans.push(Span { column: 2, text: "H".into(), tone: Tone::Text });
         let image = raster(&panel, look);
-        let x = look.px(look.margin + 2 * CELL_W) + look.px(CELL_W) - 2;
+        let origin = look.px(look.margin + 2 * CELL_W);
+        let x = origin + font::ink('H', look.px(CELL_W)).unwrap().last_ink_column();
         assert!((0..image.height).any(|y| {
             let i = (y * image.width + x) as usize;
             image.pixels[i] != blank.pixels[i]
         }));
+    }
+
+    #[test]
+    fn settings_rows_render_at_menu_scale() {
+        let sp = |column, text: &str, tone| Span { column, text: text.into(), tone };
+        check_corner(&Panel { columns: 76, rows: vec![
+            Row { band: Band::Title, spans: vec![sp(1,"Game settings",Tone::Heading), sp(37,"Display",Tone::Value),
+                sp(50,"Advanced",Tone::Dim),sp(64,"Controls",Tone::Dim)] },
+            Row { band: Band::Plain, spans: vec![sp(1,"Picture and rendering",Tone::Dim), sp(66,"1/14",Tone::Dim)] },
+            Row { band: Band::Rule, spans: vec![] },
+            Row { band: Band::Selected, spans: vec![sp(2,"Upscaling",Tone::Heading),sp(34,"DLSS Ultra Quality",Tone::Value),sp(60,"Live",Tone::Now)] },
+            Row { band: Band::Plain, spans: vec![sp(2,"Frame generation",Tone::Text),sp(34,"Off",Tone::Value),sp(60,"Next launch",Tone::Later)] },
+            Row { band: Band::Slider { selected:false, start:34, end:57, mark:30000 }, spans: vec![sp(2,"Field of view",Tone::Text)] },
+        ] }, "menu");
     }
 
     #[test]

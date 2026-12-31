@@ -1877,9 +1877,65 @@ fn subresource(shape: &Shape, hosted: &Hosted, level: u32, slice: u32) -> Option
     (level - base < mips && slice < slices).then_some(slice * mips + level - base)
 }
 
-/// The footprint of subresource `sub` of a texture of description `d`, its
-/// rows, the bytes of a row with no padding, and its bytes.
-fn footprint(d: &D3D12_RESOURCE_DESC, sub: u32) -> Option<(D3D12_PLACED_SUBRESOURCE_FOOTPRINT, u32, u64, u64)> {
+type CopyLayout = (D3D12_PLACED_SUBRESOURCE_FOOTPRINT, u32, u64, u64);
+
+/// GetCopyableFootprints uses a zero base here. Repeated textures with the
+/// same descriptor and level have the same layout. Store a copy, never a
+/// resource or a caller's relocated offset. No locks across driver calls.
+fn cached_layout(d: &D3D12_RESOURCE_DESC, sub: u32, query: impl FnOnce() -> Option<CopyLayout>) -> Option<CopyLayout> {
+    use std::cell::Cell;
+    // Favor recurring texture sizes. Odd-size streaming surfaces should
+    // neither evict common mip chains nor pay for an unlikely insertion.
+    if !d.Width.is_power_of_two() && !d.Height.is_power_of_two() {
+        return query();
+    }
+    type Entry = (D3D12_RESOURCE_DESC, u32, CopyLayout);
+    const SLOTS: usize = 128;
+    thread_local! {
+        static CACHE: [Cell<Option<Entry>>; SLOTS] = [const { Cell::new(None) }; SLOTS];
+    }
+    // Hash only to select a slot. Compare every field (never struct padding).
+    let shape = (d.Width as u32).wrapping_mul(0x9e37_79b9)
+        ^ d.Height.wrapping_mul(0x85eb_ca6b)
+        ^ (d.Format.0 as u32).wrapping_mul(0xc2b2_ae35)
+        ^ u32::from(d.MipLevels).wrapping_mul(0x27d4_eb2d);
+    let slot = (((shape >> 25) ^ sub) as usize) & (SLOTS - 1);
+    CACHE.with(|cache| {
+        if let Some((desc, level, layout)) = cache[slot].get()
+            && level == sub && desc == *d
+        {
+            return Some(layout);
+        }
+        let layout = query()?;
+        cache[slot].set(Some((*d, sub, layout)));
+        Some(layout)
+    })
+}
+
+#[test]
+fn copy_layout_is_local_to_a_descriptor_and_a_level() {
+    let a = D3D12_RESOURCE_DESC { Width: 761, Height: 128, MipLevels: 6, ..Default::default() };
+    let b = D3D12_RESOURCE_DESC { DepthOrArraySize: 2, ..a };
+    let layout = (D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default(), 128, 3044, 393188);
+    assert!(cached_layout(&a, 0, || None).is_none());
+    let odd = D3D12_RESOURCE_DESC { Height: 127, ..a };
+    assert_eq!(cached_layout(&odd, 0, || Some(layout)), Some(layout));
+    assert!(cached_layout(&odd, 0, || None).is_none());
+    let mut relocated = cached_layout(&a, 0, || Some(layout)).unwrap();
+    relocated.0.Offset = 2048;
+    assert_ne!(relocated, cached_layout(&a, 0, || panic!("cache miss")).unwrap());
+    assert!(cached_layout(&a, 1, || None).is_none());
+    assert!(cached_layout(&a, 128, || None).is_none());
+    assert!(cached_layout(&b, 0, || None).is_none());
+    assert_eq!(cached_layout(&b, 0, || Some(relocated)), Some(relocated));
+    assert_eq!(cached_layout(&a, 0, || Some(layout)), Some(layout));
+}
+
+fn footprint(d: &D3D12_RESOURCE_DESC, sub: u32) -> Option<CopyLayout> {
+    cached_layout(d, sub, || query_footprint(d, sub))
+}
+
+fn query_footprint(d: &D3D12_RESOURCE_DESC, sub: u32) -> Option<CopyLayout> {
     let host = crate::host::host()?;
     let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
     let (mut rows, mut row_bytes, mut bytes) = (0u32, 0u64, 0u64);
@@ -1920,6 +1976,37 @@ fn relocated(
         m.offset = if pieces.contains(&(level as u32 + shift, slice)) { place(layout, level as u32, slice).0 - offset } else { 0 };
     }
     r
+}
+
+// (level, slice, subresource, footprint, row count, unpadded row size)
+type CpuPiece = (u32, u32, u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, u32, u64);
+
+fn slice_order(parts: &mut [CpuPiece]) {
+    let key = |p: &CpuPiece| (p.1, p.0);
+    if !parts.is_sorted_by_key(key) {
+        parts.sort_unstable_by_key(key);
+    }
+}
+
+#[test]
+fn cpu_slice_order_preserves_offsets_with_gpu_holes() {
+    for slices in [1, 2, 6, 35] {
+        let mut pieces = Vec::new();
+        let mut reference = std::collections::BTreeMap::new();
+        for level in 0..11 {
+            for slice in 0..slices {
+                if (level + slice * 2) % 3 == 0 { continue; }
+                let sub = slice * 11 + level;
+                let at = pieces.len() as u64 * 512;
+                let f = D3D12_PLACED_SUBRESOURCE_FOOTPRINT { Offset: at, ..Default::default() };
+                pieces.push((level, slice, sub, f, 1, 64));
+                reference.insert((slice, level), (sub, at));
+            }
+        }
+        slice_order(&mut pieces);
+        let seen: Vec<_> = pieces.iter().map(|p| ((p.1, p.0), (p.2, p.3.Offset))).collect();
+        assert_eq!(seen, reference.into_iter().collect::<Vec<_>>());
+    }
 }
 
 /// Detiles the levels of `new` whose bytes lie whole in a buffer holding the
@@ -1989,8 +2076,10 @@ fn detile(
         d.misplaced = true;
         return d;
     }
-    // Each piece's footprint in the upload memory, from its start.
-    let mut parts = Vec::with_capacity(pieces.len());
+    // Place only pieces that actually need a CPU upload. GPU detiling
+    // uses its own scratch offset. The original level/slice order still
+    // determines subresource addresses and the order of GPU requests.
+    let mut cpu_parts = smallvec::SmallVec::<[CpuPiece; 8]>::new();
     let mut total = 0u64;
     for &(level, slice) in &pieces {
         let Some(sub) = subresource(shape, hosted, level, slice) else {
@@ -2001,21 +2090,6 @@ fn detile(
             d.misplaced = true;
             continue;
         };
-        total = total.next_multiple_of(PLACEMENT);
-        f.Offset = total;
-        total += n;
-        parts.push((level, slice, sub, f, rows, row_bytes, n));
-    }
-    if parts.is_empty() {
-        return d;
-    }
-    // Loaded textures retain CPU pointers into their upload buffer. Streamed
-    // changes need those pointers only for CPU reads or kept-texture hashes.
-    // Every other eligible piece is detiled by compute instead; a piece whose
-    // GPU preparation declines (kill-switch, no pass, no scratch) stays here
-    // and is detiled by the CPU as before.
-    let mut cpu_parts = Vec::new();
-    for (level, slice, sub, f, rows, row_bytes, n) in parts {
         let source = (|| {
             if !gpu || cpu || hashes { return None; }
             let m = &layout.mips[(level - shift) as usize];
@@ -2035,39 +2109,41 @@ fn detile(
             add(count, u64::from(f.Footprint.RowPitch) * u64::from(rows) * u64::from(f.Footprint.Depth));
             d.gpu.push(Op::GpuUpload { into: hosted.clone(), subresource: sub, prepared });
         } else {
-            cpu_parts.push((level, slice, sub, f, rows, row_bytes, n));
+            total = total.next_multiple_of(PLACEMENT);
+            f.Offset = total;
+            total += n;
+            cpu_parts.push((level, slice, sub, f, rows, row_bytes));
         }
     }
     if cpu_parts.is_empty() {
         return d;
-    }
-    total = 0;
-    for p in &mut cpu_parts {
-        total = total.next_multiple_of(PLACEMENT);
-        p.3.Offset = total;
-        total += p.6;
     }
     let Some((buffer, at, data)) = crate::texevents::upload_memory(total) else {
         add(NO_UPLOAD, 1);
         return d;
     };
     let mut copies = Vec::with_capacity(cpu_parts.len());
-    let slices: BTreeSet<u32> = cpu_parts.iter().map(|p| p.1).collect();
-    for slice in slices {
-        // (The title's slice in the layout as it is; the one slice of a
-        // relocated one.)
-        let (r, in_layout) = if whole { (layout.clone(), slice) } else { (relocated(layout, slice, offset, len, &pieces, shift), 0) };
-        let these: Vec<&(u32, u32, u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, u32, u64, u64)> =
-            cpu_parts.iter().filter(|p| p.1 == slice).collect();
-        let detile_parts: Vec<crate::texture::Part> = these
+    // Visit each array slice once, in the same slice/level order as
+    // before. Normal 2D images need no sorting, tree, or layout clone.
+    slice_order(&mut cpu_parts);
+    for these in cpu_parts.chunk_by(|a, b| a.1 == b.1) {
+        let slice = these[0].1;
+        let partial;
+        let (r, in_layout) = if whole {
+            (layout, slice)
+        } else {
+            partial = relocated(layout, slice, offset, len, &pieces, shift);
+            (&partial, 0)
+        };
+        let detile_parts: smallvec::SmallVec<[crate::texture::Part; 8]> = these
             .iter()
-            .map(|&&(mip, _, _, footprint, rows, _, _)| crate::texture::Part { mip: mip - shift, slice: in_layout, footprint, rows })
+            .map(|&(mip, _, _, footprint, rows, _)| crate::texture::Part { mip: mip - shift, slice: in_layout, footprint, rows })
             .collect();
-        if !crate::texture::detile_into(&r, bytes, data, &detile_parts) {
+        if !crate::texture::detile_into(r, bytes, data, total, &detile_parts) {
             add(NOT_DETILED, 1);
             continue;
         }
-        for &&(level, slice, sub, f, rows, row_bytes, _) in &these {
+        for &(level, slice, sub, f, rows, row_bytes) in these {
             d.done.push((level, slice));
             if hashes {
                 // SAFETY: the upload memory holds the footprint, written by

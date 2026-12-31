@@ -3663,12 +3663,15 @@ mod placed_mip_tests {
             rows: host.Height,
         };
         let stride = 256 * host.Height as usize;
-        let mut upload = vec![0; stride * usize::from(host.DepthOrArraySize)];
+        // The final row need not have its alignment padding in the upload.
+        let last_row = layout.mips[1].width as usize * layout.desc.element_bytes as usize;
+        let bytes = stride * usize::from(host.DepthOrArraySize) - 256 + last_row;
+        let mut upload = vec![0; bytes];
+        assert!(!crate::texture::detile_into(
+            &layout, &tiled, upload.as_mut_ptr(), (bytes - 1) as u64, std::slice::from_ref(&part),
+        ));
         assert!(crate::texture::detile_into(
-            &layout,
-            &tiled,
-            upload.as_mut_ptr(),
-            &[part]
+            &layout, &tiled, upload.as_mut_ptr(), bytes as u64, &[part],
         ));
         for (z, slice) in upload.chunks_exact(stride).enumerate() {
             assert_eq!(slice[0], (z + 1) as u8);

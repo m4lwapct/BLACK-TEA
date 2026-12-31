@@ -1193,6 +1193,21 @@ fn halton(index: i32, base: i32) -> f32 {
     result
 }
 
+// Use the Clancy phase-floor policy only for DLSS. Keep all longer
+// sequences and let the FidelityFX context answer its own jitter queries.
+fn phase_floor(count: i32, dlss: bool, rr: bool) -> i32 {
+    if dlss { count.max(if rr { 32 } else { 16 }) } else { count }
+}
+
+#[test]
+fn phase_floor_only_extends_short_dlss_sequences() {
+    for count in [8, 12, 16, 18, 32, 48, 72] {
+        assert_eq!(phase_floor(count, false, true), count);
+        assert_eq!(phase_floor(count, true, false), count.max(16));
+        assert_eq!(phase_floor(count, true, true), count.max(32));
+    }
+}
+
 /// `ffxQuery(context, description)`: on an FSR context the runtime's
 /// answer ([`crate::fsr::query`]), else answered here.
 pub extern "system" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
@@ -1222,15 +1237,24 @@ pub extern "system" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
         QUERY_PHASE_COUNT => {
             QUERIES[0].fetch_add(1, Relaxed);
             let render: u32 = read(desc, 0x10);
-            let display: u32 = read(desc, 0x14);
+            let display_width: u32 = read(desc, 0x14);
             let out: *mut i32 = read(desc, 0x18);
             if render == 0 || out.is_null() {
                 return FFX_PARAMETER;
             }
             // As FSR: 8 times the ratio of pixel areas.
-            let count = (8.0f32 * (display as f32 / render as f32).powf(2.0)) as i32;
+            let count = (8.0f32 * (display_width as f32 / render as f32).powf(2.0)) as i32;
+            static FLOOR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let floor = *FLOOR.get_or_init(|| std::env::var("BLACK_TEA_DLSS_PHASES").as_deref() == Ok("1"));
+            let phases = if floor && display_width != 0 && upscaler() == DLSS {
+                phase_floor(count, true, crate::rr::asked())
+            } else { count };
+            if count != phases {
+                static FIRST: std::sync::Once = std::sync::Once::new();
+                FIRST.call_once(|| tracing::info!(render, display_width, count, phases, "BLACK-TEA DLSS jitter phases"));
+            }
             // SAFETY: the title's out pointer.
-            unsafe { out.write(count) };
+            unsafe { out.write(phases) };
             FFX_OK
         }
         QUERY_JITTER_OFFSET => {
@@ -2094,7 +2118,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 );
             }
             if let Some((src, strength, mode)) = sharpen_src {
-                crate::sharpen::record_from(list, state, &src, out, hdr, strength, mode, evaluated_sr && render != upscale);
+                crate::sharpen::record_from(list, state, &src, out, hdr, strength, mode, render != upscale);
             }
             // The frame's depth, motion vectors and camera, for the frame
             // generated at its present.
@@ -2395,7 +2419,10 @@ mod tests {
         for (size, allow) in [(0,true),(scaled,true),(native,true),(native,true),
             (native,false),(native,true),(scaled,true),(0,true),(native,true)] {
             SIZES.store(size, Relaxed);
-            paired::draw(&list, allow, true, || recorded += 1);
+            let dims=super::unpack_sizes(size);
+            for _ in 0..8 { paired::history(dims,true); }
+            let vp=windows::Win32::Graphics::Direct3D12::D3D12_VIEWPORT{Width:dims[0] as f32,Height:dims[1] as f32,..Default::default()};
+            paired::draw(&list, allow, true, &[vp], || recorded += 1);
         }
         list.close();
         list.release();
@@ -2420,16 +2447,17 @@ mod tests {
         let old_sizes = SIZES.swap(pack_sizes(size), Relaxed);
         let base = (paired::total(), paired::runs(), paired::protected(), paired::scaled());
         let mut recorded = 0;
+        let vp=windows::Win32::Graphics::Direct3D12::D3D12_VIEWPORT{Width:1968.,Height:1104.,..Default::default()};
         paired::history(size, false);
         for _ in 0..64 {
-            paired::draw(&list, true, true, || recorded += 1);
+            paired::draw(&list, true, true, &[vp], || recorded += 1);
             paired::history(size, true);
         }
         for selected in [true,true,false,true] {
-            paired::draw(&list, true, selected, || recorded += 1);
+            paired::draw(&list, true, selected, &[vp], || recorded += 1);
         }
         paired::history(size,false);
-        paired::draw(&list,true,true,|| recorded += 1);
+        paired::draw(&list,true,true,&[vp],|| recorded += 1);
         list.close();
         list.release();
         TAKEN.store(previous, Relaxed);

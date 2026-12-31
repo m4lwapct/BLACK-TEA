@@ -4,9 +4,19 @@
 
 A Windows x64 launcher and rendering fork for NVIDIA and experimental AMD Radeon systems. Import VODKA saves, preview picture settings and reuse compatible shader caches.
 
-**BLACK-TEA 0.8.1 · [Published Windows builds](https://github.com/m4lwapct/BLACK-TEA/releases)** · [Quick start](#start-playing) · [Migration](#moving-from-vodka) · [Build](#build-and-verify) · [Release notes](RELEASE_NOTES.md) · [Persian guide](README.fa.md)
+**BLACK-TEA 0.8.5 · [Published Windows builds](https://github.com/m4lwapct/BLACK-TEA/releases)** · [Quick start](#start-playing) · [Migration](#moving-from-vodka) · [Build](#build-and-verify) · [Release notes](RELEASE_NOTES.md) · [Persian guide](README.fa.md)
 
 ![BLACK-TEA launcher with example settings](docs/black-tea/play.png)
+
+### Console profiles in 0.8.5
+
+- Choose **Auto**, **Series S**, **Series X** or **PS5 PRO+RT** under Launch → Quick settings → Console profile. Manual choices persist across changes to Play style and PC presets.
+- **PS5 PRO+RT** uses the Series X renderer with up to 16× anisotropic filtering on eligible surfaces. It keeps your Scene ray tracing setting. It requires the same Xbox files and does not run PlayStation builds or PSSR.
+- Graphics and Ultra improve texture filtering on angled surfaces. HDR noise reduction skips work on high-contrast edges. Texture transfers are batched and small buffers are separated under VRAM pressure.
+
+### Radeon crash investigation
+
+See [test instructions](RELEASE_NOTES.md) for the diagnostic build and local reports.
 
 ### BLACK-TEA 0.8.1 · Native rendering and memory
 
@@ -30,7 +40,9 @@ Common mesh layouts now encode list offsets and constants directly. The NVIDIA c
 
 Scaled DLSS can use a verified title transparency input when the usual reactive mask is absent. The HDR filter adds limited contrast along low-contrast lines. Native DLAA retains its previous HDR shader.
 
-In FPS mode on compatible Tier 2 VRS hardware, one opaque program can use horizontal 2×1 shading after 64 continuous DLSS Super Resolution (NVIDIA) or FSR (supported Radeon) evaluations with at least 75% input resolution on both axes. It stays at full rate at lower inputs and while rebuilding history. Close the launcher and run `BLACK-TEA-Full-Rate.cmd` to test without material pairing.
+Under **Upscaling & FG**, **Variable Rate Shading (VRS)** defaults to Auto. This follows FPS priority. On enables the same protected path with another priority. Off forces full-rate materials. The full-rate shortcut and Recovery take precedence. VRS can soften small surface detail and does not set shadow quality.
+
+With VRS enabled on compatible Tier 2 hardware, one opaque program can use horizontal 2×1 shading after 64 continuous DLSS Super Resolution (NVIDIA) or FSR (supported Radeon) evaluations with at least 75% input resolution on both axes. It stays at full rate at lower inputs and while rebuilding history. Close the launcher and run `BLACK-TEA-Full-Rate.cmd` to test without material pairing.
 
 The game profile and title shader compiler are unchanged. Existing compatible shader caches can be reused. No cache cleanup is needed.
 
@@ -63,7 +75,7 @@ The play log records cumulative native_mesh, native_vertex and native_compute bi
 
 | If you want to… | Start here |
 | --- | --- |
-| Continue a save | **Launch → Import from VODKA** verifies the copy and backs up existing progress. |
+| Continue a save | **Play → Saves & cache → Import from VODKA** verifies the copy and backs up existing progress. |
 | Keep your preferred look | **Transfer settings** lets you review 18 supported choices before applying any. |
 | Select a render mode | Choose **FPS**, **Balanced**, **Graphics**, **ULTRA** or **GIVE ME BEST** on Launch. |
 | Check a stutter | **F9** shows base FPS and frame time. **Performance report** separates runs with live edits or detected faults. |
@@ -74,7 +86,7 @@ This preview requires a compatible copy of the game. It includes no game files, 
 
 1. Download **BLACK-TEA-Setup-x64.exe** from Releases. Compare its hash with **SHA256SUMS.txt** using `Get-FileHash .\BLACK-TEA-Setup-x64.exe` in PowerShell. Run Setup, review the download options and select **Install**. Choose **Open launcher** when ready. The portable alternative is **BLACK-TEA-<version>-Win64.zip**. Extract it to a new writable directory and run **BLACK-TEA.exe**. Both editions require Windows x64, an x86-64-v3 CPU, a compatible NVIDIA or AMD graphics driver, the Microsoft Visual C++ x64 runtime and the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0).
 2. Select **Game folder** and locate your own installation containing `game_scarlett_master.exe`.
-3. Choose a trusted **Runtime folder** from a compatible VODKA installation or [install packages separately](#installing-graphics-packages-separately). The launcher checks file hashes and copies the required D3D12Core.dll locally. Run **System & logs → Verify installation** before playing.
+3. Choose **Install missing** on Play to check and install recommended graphics files. A prior VODKA install is optional. To reuse an existing installation, select **Use local runtimes**. Use **System & logs → Verify installation** to check the result.
 4. To continue from VODKA, close the game, confirm the save count and dates, then choose **Import from VODKA**. Use **Choose source** for another folder. Imports verify each file and back up existing saves. **Restore** returns to the previous snapshot. Only the supported title and default local account are accepted. Imports never write back to VODKA.
 5. Keep **Reuse VODKA / LARP** enabled to read compatible cached shaders and pipelines. Some entries may need rebuilding. Press **Play**. **Stop game** requests a normal close. If the game is unresponsive for eight seconds you can confirm a forced exit, which can lose unsaved progress.
 
@@ -84,7 +96,7 @@ This preview requires a compatible copy of the game. It includes no game files, 
 
 ## Shader cleanup
 
-Close games and offline preparation first. Use **Launch → Review cache** or **System & logs → Clear shaders**. Review each folder, select the sources to clean and choose a last-write cutoff. Seven days is the default. No folder is selected initially. The estimated sizes include only candidates. The tool verifies each file again before removal.
+Close games and offline preparation first. Use **Play → Saves & cache → Review cache** or **System & logs → Clear shaders**. Review each folder, select the sources to clean and choose a last-write cutoff. Seven days is the default. No folder is selected initially. The estimated sizes include only candidates. The tool verifies each file again before removal.
 
 - Shared VODKA / LARP entries can be explicitly selected here. Normal gameplay still treats the external cache as read-only.
 - Deletion is permanent. Cancel stops the remaining work. Locked, modified, linked and unrecognized files are skipped. Pipeline recordings, DirectStorage, drivers, saves and settings remain in place.
@@ -106,11 +118,11 @@ Launch manages the console profile automatically. Changes take effect on the nex
 | ULTRA | Use full textures and higher reflection, water, tree and texture settings for this session. Radeon uses High for global illumination. |
 | GIVE ME BEST | Prepare shader bindings, adapt translation batches to pending work, prepare textures earlier and relax the extra VRAM reserve. The driver budget and emergency limits still apply. |
 
-**World & effects** includes **RAW reflections**. It disables the spatial reflection filter and blur, retaining history. Expect possible grain in motion.
+**Play → Reflections** offers Game, Enhanced and RAW. Enhanced requests Ultra reflection, mirror and water quality, eight screen-space samples and 2048 × 1024 water with SSR. RAW also skips the spatial reflection filter and retains temporal history. The water texture size and the ray tracing grid are separate. A higher water quality value supplied by the game is preserved. Higher settings can cost GPU time. Game removes these launch overrides.
 
 ### Frame generation
 
-On NVIDIA, the first selector on Launch picks the upscaler and the second picks the frame generator. Choose **XeSS FG** with DLSS, FSR or XeSS upscaling. Install **XeSS** from **System & logs** if the runtime is missing. On Radeon, use the separate **Upscaling** and **FG engine** rows. Restart the game after changing generators. Game TAAU does not provide the required inputs. The [Intel runtime](https://github.com/intel/xess/blob/main/doc/xess_fg_developer_guide_english.md) currently supports one extra frame per base frame on NVIDIA and AMD. A higher requested ceiling cannot force additional output.
+On RTX, select the upscaler, output and quality on Play. Choose the frame generator independently. **RTX options** holds the DLSS 5 model scale, Ray Reconstruction and MFG controls. Choose **XeSS FG** with DLSS, FSR or XeSS upscaling. Install **XeSS** from **System & logs** if the runtime is missing. On Radeon, use the separate **Upscaling** and **FG engine** rows. Restart the game after changing generators. Game TAAU does not provide the required inputs. The [Intel runtime](https://github.com/intel/xess/blob/main/doc/xess_fg_developer_guide_english.md) currently supports one extra frame per base frame on NVIDIA and AMD. A higher requested ceiling cannot force additional output.
 
 For native RTX 40 generation select **DLSS FG** and **2x**. For experimental 3x or 4x, install **MFG** in **System & logs**, enable **MFG Unlocker**, choose the multiplier and keep the plug-in on **Follow game**. Enabling the plug-in turns off incompatible INT8 generation. RTX 30 and RTX 40 behavior depends on the driver and optional plug-in. Check **Diagnostics** after playing for the requested multiplier, the accepted setting and the last observed presentation count. A single sample can reflect a transition. A loaded DLL alone does not establish support.
 
@@ -200,11 +212,11 @@ The interface is English. This independent Windows build has no upstream binary 
 
 ![Offline shader preparation with sample counts](docs/black-tea/prepare.png)
 
-The **Prepare shaders** meter uses the core's completed and total counts. Fast translates shaders, Balanced prioritizes previously used pipelines, and Full does the most startup work. The separate in-game gradient meter follows the current pipeline batch, so its total may grow as the game discovers more work.
+The **Shaders** button starts offline preparation. The progress meter uses the core's completed and total counts. Fast translates shaders, Balanced prioritizes previously used pipelines, and Full does the most startup work. The separate in-game gradient meter follows the current pipeline batch, so its total may grow as the game discovers more work.
 
 ## Material flicker and GPU hangs
 
-Start with **Launch → Material fix → Targeted** and **Stability → Standard**. These settings apply with DLSS 5 on or off. They address separate rendering risks. A device hang alone does not identify a faulty shader.
+Start with **Play → Saves & cache → Material fix → Targeted** and **Stability → Standard**. These settings apply with DLSS 5 on or off. They address separate rendering risks. A device hang alone does not identify a faulty shader.
 
 * **Targeted** disables binding promotion for all stages in a matching graphics pipeline on NVIDIA. It uses the shader list and workaround from [obojeoboje's VODKA PR #2749](https://github.com/skuza-oss/vodka/pull/2749), revision 56399dd6c311259124724effa13b3101d91c8fb0. The first run may compile affected variants. Keep the existing cache.
 * If clothing still flashes or turns black, compare the same scene with **Full**. This disables promotion globally and can require substantial compilation and affect performance. **Off** restores the original behavior.
@@ -214,6 +226,10 @@ Start with **Launch → Material fix → Targeted** and **Stability → Standard
 * **Diagnostics** reads local BLACK-TEA sessions and VODKA logs. Inspect the error code, median FPS, hitches and fraction of memory samples at the VRAM budget. The graph shows the last 120 busy intervals. Hardware DRED is requested by default and may add overhead. Availability depends on the driver and device. Logs can contain personal paths. Redact them before sharing.
 
 ### Installing graphics packages separately
+
+The launcher uses built-in downloads with per-package verification. Downloaded files remain pinned. For installed runtimes, selected NVIDIA, AMD and Intel libraries can also pass a publisher, architecture, component and version check. Streamline plugins must match each other. The Agility SDK, DLSS 5 model and third-party plugins still require known builds. Supply the DLSS 5 model separately. An accepted DLL may still be incompatible with a particular driver.
+
+**Reduce latency** disables VSync and frame generation and uses the 60 FPS base cap. On RTX it enables Reflex Boost and disables Frame Warp and INT8. It may increase power, expose tearing or lower displayed FPS. Use Undo changes in the same session to revert this action.
 
 Use **System & logs → Graphics package → Install selected** for D3D12 and any optional components you need. For a command-line installation, open PowerShell in the extracted folder and use the included upstream downloader. Review the script and the publishers' terms before installing any optional packages.
 

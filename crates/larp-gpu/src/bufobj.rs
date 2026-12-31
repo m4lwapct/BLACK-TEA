@@ -65,18 +65,60 @@ pub(crate) mod seen;
 #[cfg(feature = "diagnostics")]
 pub(crate) mod rings;
 
-/// `LARP_OBJECT_DIRECT=1` (opt-in, default off; LarpCity #5707): an
-/// object's copy in CPU-mapped card memory (`D3D12_HEAP_TYPE_GPU_UPLOAD`),
-/// written in place at first use and a write lock's close where safe
-/// (`crate::shadow::objdirect`). Read once.
+/// Keep the submission cut active throughout the run once mapped writes
+/// are requested. Low headroom affects new allocations only.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mapping {
+    Queued,
+    Auto,
+    Direct,
+}
+
+impl Mapping {
+    fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "1" | "on" | "true" => Self::Direct,
+            "auto" => Self::Auto,
+            _ => Self::Queued,
+        }
+    }
+
+    fn eligible(self, len: u64, headroom: bool) -> bool {
+        match self {
+            Self::Auto => headroom && (65536..=4 * 1024 * 1024).contains(&len),
+            Self::Direct => true,
+            Self::Queued => false,
+        }
+    }
+}
+
+fn mapping() -> Mapping {
+    static POLICY: std::sync::OnceLock<Mapping> = std::sync::OnceLock::new();
+    *POLICY.get_or_init(|| Mapping::parse(&std::env::var("LARP_OBJECT_DIRECT").unwrap_or_default()))
+}
+
 pub(crate) fn direct_wanted() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("LARP_OBJECT_DIRECT").is_ok_and(|v| {
-            let v = v.trim();
-            v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true")
-        })
-    })
+    mapping() != Mapping::Queued
+}
+
+pub(crate) fn try_mapped_copy(len: u64) -> bool {
+    let policy = mapping();
+    if policy == Mapping::Queued {
+        return false;
+    }
+    policy.eligible(len, policy == Mapping::Direct || crate::ownedslab::direct_headroom())
+}
+
+#[test]
+fn automatic_object_upload_leaves_small_and_pressure_copies_pooled() {
+    let auto = Mapping::parse(" Auto ");
+    assert!(auto.eligible(65536, true) && auto.eligible(4 << 20, true));
+    assert!(!auto.eligible(65535, true));
+    assert!(!auto.eligible((4 << 20) + 1, true));
+    assert!(!auto.eligible(1 << 20, false));
+    assert!(Mapping::parse("ON").eligible(64, false));
+    assert!(!Mapping::parse("off").eligible(1 << 20, true));
+    assert!(!Mapping::parse("").eligible(1 << 20, true));
 }
 
 /// The heap an object of the class lies in.
@@ -160,6 +202,8 @@ pub(crate) struct Object {
     left: AtomicU8,
     /// Write locks open on it now.
     open: AtomicU32,
+    // The exact region is useful only for a single, observed write window.
+    window: std::sync::Mutex<Option<(usize, usize, u8)>>,
     /// Lock openings, closes and uploads so far (the check's generation).
     events: AtomicU64,
     /// Registered by the API's creation inside the title's call.
@@ -202,6 +246,7 @@ impl Object {
             heap,
             left: AtomicU8::new(0),
             open: AtomicU32::new(0),
+            window: std::sync::Mutex::new(None),
             events: AtomicU64::new(0),
             by_api,
             borrowed,
@@ -513,8 +558,10 @@ static OPENED: AtomicU64 = AtomicU64::new(0);
 
 /// A write lock (any mode but read) was opened on `object` (`tex_lock`
 /// returned true).
-pub(crate) fn lock_opened(object: &Object) {
-    object.open.fetch_add(1, Relaxed);
+pub(crate) fn lock_opened(object: &Object, region: (usize, usize, u8)) {
+    let mut window = object.window.lock().unwrap_or_else(|e| e.into_inner());
+    let prior = object.open.fetch_add(1, Relaxed);
+    *window = (prior == 0).then_some(region);
     OPENED.fetch_add(1, std::sync::atomic::Ordering::Release);
     object.events.fetch_add(1, Relaxed);
     add(LOCKS, 1);
@@ -531,15 +578,51 @@ pub(crate) fn opened() -> u64 {
     OPENED.load(std::sync::atomic::Ordering::Acquire)
 }
 
-/// A write lock on `object` closes (`tex_unlock` at entry): whether one
-/// was seen open.
-pub(crate) fn lock_closing(object: &Object) -> bool {
-    let seen = object.open.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1)).is_ok();
+/// A lock with a missing, nested, discarded, or mismatched window must
+/// still refresh the full object. Subranges are always object-relative.
+pub(crate) fn lock_closing(object: &Object, region: (usize, usize, u8)) -> Option<(u64, u64)> {
+    let mut window = object.window.lock().unwrap_or_else(|e| e.into_inner());
+    let prior = object.open.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1));
     object.events.fetch_add(1, Relaxed);
-    if !seen {
+    if prior.is_err() {
         add(CLOSES_UNSEEN, 1);
     }
-    seen
+    let opened = window.take();
+    if prior != Ok(1) || opened != Some(region) || cfg!(feature = "diagnostics") {
+        return None;
+    }
+    let (ptr, len, mode) = region;
+    if !matches!(mode, 2 | 5) || len == 0 || len >= object.len {
+        return None;
+    }
+    let off = ptr.checked_sub(object.start)?;
+    if off.checked_add(len)? > object.len { return None; }
+    Some((off as u64, len as u64))
+}
+
+#[test]
+fn partial_unlock_requires_one_exact_window_and_a_valid_extent() {
+    let obj = Object::new(1024, 4096, 0, 0, Heap::WcHeap, false, false);
+    let valid = (1024 + 137, 4096 - 137, 5);
+    let full = (1024, 4096, 2);
+    assert_eq!(lock_closing(&obj, valid), None);
+    for pair in [full, (1023, 1, 2), (1025, 4095, 4), (1025, 4095, 3),
+                 (1024, 0, 2), (1026, 4095, 2), (usize::MAX, 1026, 2)] {
+        lock_opened(&obj, pair);
+        assert_eq!(lock_closing(&obj, pair), None);
+    }
+    lock_opened(&obj, full);
+    assert_eq!(lock_closing(&obj, valid), None);
+    lock_opened(&obj, valid);
+    lock_opened(&obj, valid);
+    assert_eq!(lock_closing(&obj, valid), None);
+    assert_eq!(lock_closing(&obj, valid), None);
+    for mode in [2, 5] {
+        let range = (valid.0, valid.1, mode);
+        lock_opened(&obj, range);
+        assert_eq!(lock_closing(&obj, range), (!cfg!(feature = "diagnostics")).then_some((137, 3959)));
+    }
+    assert!(!obj.lock_open());
 }
 
 /// What a close of a write lock did with the object's bytes.

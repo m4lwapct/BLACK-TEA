@@ -550,15 +550,28 @@ pub(crate) struct Part {
 /// `tiled` (its memory from the start, at least as far as the levels named
 /// reach) into upload memory at `data`. False if one could not be detiled
 /// (said once).
-pub(crate) fn detile_into(layout: &larp_formats::texture::Layout, tiled: &[u8], data: *mut u8, parts: &[Part]) -> bool {
+pub(crate) fn detile_into(
+    layout: &larp_formats::texture::Layout,
+    tiled: &[u8],
+    data: *mut u8,
+    capacity: u64,
+    parts: &[Part],
+) -> bool {
     let _zone = larp_tracy::zone!("texture: detile");
     for p in parts {
         let f = p.footprint.Footprint;
         let pitch = f.RowPitch as usize;
-        let len = pitch * p.rows as usize * f.Depth as usize;
-        // SAFETY: the caller's upload memory holds every part's footprint.
+        // GetCopyableFootprints can omit padding after the final row.
+        // Do not form a Rust slice that reaches past this upload reservation.
+        // Layout::detile validates the last active byte, including depth.
+        let Some(remaining) = capacity.checked_sub(p.footprint.Offset) else { return false };
+        let Some(plane) = pitch.checked_mul(p.rows as usize) else { return false };
+        let Some(padded) = plane.checked_mul(f.Depth as usize) else { return false };
+        let len = padded.min(remaining as usize);
+        if len == 0 || capacity > isize::MAX as u64 { return false; }
+        // SAFETY: the mapped allocation covers capacity bytes at data.
         let linear = unsafe { std::slice::from_raw_parts_mut(data.add(p.footprint.Offset as usize), len) };
-        if let Err(e) = layout.detile(tiled, p.mip, p.slice, linear, pitch, pitch * p.rows as usize) {
+        if let Err(e) = layout.detile(tiled, p.mip, p.slice, linear, pitch, plane) {
             once!(?e, mip = p.mip, slice = p.slice, desc = ?layout.desc, "texture of a title event not detiled");
             return false;
         }
