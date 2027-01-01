@@ -143,7 +143,7 @@ partial record Preferences(string Game, string Runtime, string Source, int Mode,
     internal int MaterialAf => Schedule==2 ? 0 : Pro ? 16 : Ultra ? 8 : Best ? 4 : 0;
     // RC10 stored Off. Keep the scene available to GI and shadow queries.
     internal bool ReducedRt => Pick("sceneRt") is "Reduced" or "Off";
-    internal bool UseRayReconstruction => Ray && !ReducedRt;
+    internal bool UseRayReconstruction => Ray && !ReducedRt && !AnrEnabled;
     internal bool EdgeControl(Gpu gpu) => gpu.IsAmd && Pick("fsrEdges")!="Manual";
     internal bool RadeonProfile {get;init;}
     internal Preferences ForDevice(Gpu gpu)
@@ -152,7 +152,7 @@ partial record Preferences(string Game, string Runtime, string Source, int Mode,
         var p=this with {RadeonProfile=true, Neural=false, Ray=false, Boost=false, Mfg=false,
             FG=Generator is "fsr" or "xess"?Math.Clamp(FG,1,MaxFG(gpu)):1};
         if(ActualUpscaler is not ("fsr" or "xess" or "off"))
-            p=Profile.WithValue(p,"upscaler",Engine.FsrReady(Runtime)?"fsr":"off");
+            p=Profile.WithValue(p,"upscaler",Engine.FsrReady(Runtime)?"fsr":"off").SetOption("anr",p.Pick("anr"));
         if(Generator is not ("fsr" or "xess"))p=Profile.WithValue(p,"frame_generator","fsr");
         p=p.Reset("neural_rendering","ray_reconstruction","frame_generation","reflex")
             .SetOption("dlssInt8","").SetOption("dlssPreset","").SetOption("mfgUnlocker","");
@@ -231,7 +231,7 @@ record RuntimeFiles(string Dlss,string Streamline,string? Mfg,Dictionary<string,
 
 static class Engine
 {
-    internal const string ReleaseVersion="0.8.7";
+    internal const string ReleaseVersion="0.8.8";
     public static string Bin => AppContext.BaseDirectory;
     public static string Core => Path.Combine(Bin,"black-tea-core.exe");
     public static bool Running => new[]{"vodka","black-tea-core","larp"}.Any(n =>
@@ -375,7 +375,7 @@ static class Engine
     public static bool Installed(string root,string relative) => Locations(root).Any(r=>File.Exists(Path.Combine(r,relative)));
 
     internal static bool RequiresDlss(Preferences p,bool shaders) =>
-        !shaders && (p.ActualUpscaler=="dlss" || p.Neural || p.UseRayReconstruction || p.Pick("dlssInt8")!="" || (p.FG>1 && p.Generator=="dlss"));
+        !shaders && ((!p.AnrEnabled && p.ActualUpscaler=="dlss") || p.Neural || p.UseRayReconstruction || p.Pick("dlssInt8")!="" || (!p.AnrFg && p.FG>1 && p.Generator=="dlss"));
 
     public static RuntimeFiles Prepare(Preferences p,Gpu gpu,bool shaders=false)
     {
@@ -421,12 +421,13 @@ static class Engine
                 throw new IOException("DLSS needs compatible models in the same folder. Install the selected packages under System & logs. DLSS 5 requires a separately supplied nvngx_dlssnr.dll.");
         }
         var extras=new Dictionary<string,string>();
+        if(!shaders)AnrRuntime.Register(extras,p,Bin);
         if(!shaders)
         {
             foreach(var (folder,name) in new[]{("fsr","LARP_FSR_PATH"),("xess","LARP_XESS_PATH"),("dlss-int8","LARP_DLSS_INT8_DIR")})
             {
                 var files=Optional.Keys.Where(k=>k.StartsWith(folder+@"\")).ToArray();
-                bool needed=folder=="dlss-int8"?p.Pick("dlssInt8")!="":p.ActualUpscaler==folder||(p.FG>1 && p.Generator==folder);
+                bool needed=folder=="dlss-int8"?p.Pick("dlssInt8")!="":(!p.AnrEnabled && p.ActualUpscaler==folder)||(!p.AnrFg && p.FG>1 && p.Generator==folder);
                 if(!needed && (folder=="dlss-int8" || !files.All(k=>Installed(p.Runtime,k)))) continue;
                 try {extras[name]=Resolve(folder,files);}
                 catch(IOException) when(!needed) { }
@@ -438,7 +439,7 @@ static class Engine
             }
             if(p.Pick("dlssInt8")!="") extras["LARP_DLSS_INT8"]=p.Pick("dlssInt8");
         }
-        bool frameGen=p.FG>1 && p.Generator=="dlss" && !shaders;
+        bool frameGen=!p.AnrFg && p.FG>1 && p.Generator=="dlss" && !shaders;
         // Streamline also provides Reflex on gameplay runs without generated frames.
         string sl="";
         if(!shaders && !gpu.IsAmd)
@@ -622,11 +623,10 @@ static class Engine
                 if(gpu.MiB>0) env["LARP_KEPT_MIPS_MB"]=Math.Clamp(gpu.MiB/10,256,2048).ToString(System.Globalization.CultureInfo.InvariantCulture);
                 env["LARP_TEXTURE_DETAIL"]="full";
             } else if(p.Ultra && p.Schedule!=2 && !p.LowScene) env["LARP_TEXTURE_DETAIL"]="full";
-            // Each scene has its own Game and Enhanced budgets. RAW requests
-            // the enhanced sampling pattern with the spatial filter bypassed.
-            if(p.ReflectionMode!="Game")env["BLACK_TEA_REFLECTIONS"]=p.ReflectionMode.ToLowerInvariant();
-            if(p.ReflectionMode=="RAW")env["LARP_TITLE_DENOISERS"]="reflections";
         }
+        // Prepare the same DXIL variants used at launch. Retain the game's
+        // spatial resolve for glass and leave denoiser selection independent.
+        if(p.ReflectionMode!="Game")env["BLACK_TEA_REFLECTIONS"]=p.ReflectionMode.ToLowerInvariant();
         PcPresets.LimitMemory(env,p,Machine.Read(gpu).RamMiB,Environment.ProcessorCount);
         env.Remove("TEA_DRIVE_CASE");
         env.Remove("TEA_QUEUE_CONTROL");
@@ -639,11 +639,12 @@ static class Engine
             env["LARP_SUBRENDER_WORKERS"]="5";
             env["TEA_DRIVE_CASE"]="rtx_overlap";
         }
+        if(!shaders)AnrRuntime.Apply(env,p);
         return info;
     }
 
     public static string Header(Preferences p,Gpu gpu) =>
-        $"BLACK-TEA {ReleaseVersion} | {gpu.Id} | {p.Model(gpu)} | {p.Resolution} | {p.UpscaleLabel} | PC {p.Pick("pcPreset","Custom")} | Profile {Profile.Fingerprint(p)} | FG {p.FG}{(p.FG>1 && p.Generator!="dlss"?" requested "+p.Generator:"")} | NR {(p.Neural?p.ModelPercent(gpu):0)} | Materials {Preferences.FixNames[p.Materials]} | RR {p.UseRayReconstruction} | MFG {p.Mfg} | {Preferences.Modes[p.Mode]} | {Preferences.Scheduling[p.Schedule]} | Cap {Preferences.Caps[p.Cap]} | Mip {p.Detail} | Sharp {p.Sharpen} | Boost {p.Boost} | DRED {p.Dred} | PreventTearing {p.NoTearing} | VSync {p.On("vsync")}"+(p.ReducedRt?" | Scene RT Reduced":"")+(p.EdgeControl(gpu)?" | FSR edges Gentle":"")+(p.On("rawReflections")?" | RAW reflections":p.On("enhancedReflections")?" | Enhanced reflections":" | Game reflections") + (p.Pick("materialVrs","Auto")=="Auto"?"":" | VRS "+p.Pick("materialVrs"))+
+        $"BLACK-TEA {ReleaseVersion} | {gpu.Id} | {p.Model(gpu)} | {p.Resolution} | {p.UpscaleLabel} | PC {p.Pick("pcPreset","Custom")} | Profile {Profile.Fingerprint(p)} | FG {p.OutputFg}{(p.AnrFg?" ANR":p.FG>1 && p.Generator!="dlss"?" requested "+p.Generator:"")} | NR {(p.Neural?p.ModelPercent(gpu):0)} | Materials {Preferences.FixNames[p.Materials]} | RR {p.UseRayReconstruction || p.AnrMode=="rr"} | MFG {p.Mfg} | {Preferences.Modes[p.Mode]} | {Preferences.Scheduling[p.Schedule]} | Cap {Preferences.Caps[p.Cap]} | Mip {p.Detail} | Sharp {p.Sharpen} | Boost {p.Boost} | DRED {p.Dred} | PreventTearing {p.NoTearing} | VSync {p.On("vsync")}"+(p.ReducedRt?" | Scene RT Reduced":"")+(p.EdgeControl(gpu)?" | FSR edges Gentle":"")+(p.On("rawReflections")?" | RAW reflections":p.On("enhancedReflections")?" | Enhanced reflections":" | Game reflections") + (p.Pick("materialVrs","Auto")=="Auto"?"":" | VRS "+p.Pick("materialVrs"))+
             (p.Pick("noiseGuard","Balanced")=="Balanced"?"":" | Noise "+p.Pick("noiseGuard"))+
             (p.FullVram?" | VRAM Full":"")+
             (p.ConsoleChoice=="Auto"?"":" | Console "+p.ConsoleChoice)+

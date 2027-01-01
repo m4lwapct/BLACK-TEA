@@ -48,7 +48,6 @@ public partial class MainWindow : Window
         prefs=Profile.Sync(options.ForDevice(gpu),configHome).ForDevice(gpu).CurrentStyle();
         if(gpu.IsAmd) {
             NrRow.Visibility=RtxRow.Visibility=Visibility.Collapsed;
-            GeneratorRow.Visibility=RadeonRow.Visibility=Visibility.Visible;
             Boost.Visibility=Visibility.Collapsed;
             Boost.IsEnabled=false;
             package="FSR";
@@ -137,22 +136,6 @@ public partial class MainWindow : Window
             i=>prefs=prefs.Reset("neural_rendering_scale") with {NrScale=scaleOrder[i]});
         Choices(Priorities,Preferences.FocusNames,Array.IndexOf(Preferences.PlayOrder,prefs.PlayId),
             i=>prefs=prefs.Focus(Preferences.PlayOrder[i]));
-        if(gpu.IsAmd)
-        {
-            RadeonChoices.Children.Clear();
-            RadeonGenerator.Children.Clear();
-            Choices(RadeonGenerator,["FSR","XeSS"],prefs.Generator=="xess"?1:0,i=>{
-                prefs=Profile.WithValue(prefs,"frame_generator",i==0?"fsr":"xess").ForDevice(gpu);
-                SyncFeatures();
-            });
-            string[] methods=["off","fsr","xess"];
-            Choices(RadeonChoices,["TAAU","FSR","XeSS"],Array.IndexOf(methods,prefs.ActualUpscaler),i=>{
-                prefs=Profile.WithValue(prefs,"upscaler",methods[i]);
-
-                SyncFeatures();
-                if(i==1 && !Engine.FsrReady(prefs.Runtime))Status.Text="Choose Download from GitHub for FSR, or select TAAU.";
-            });
-        }
         Choices(Sizes,["1080p","1440p","2160p"],prefs.Pick("output")==""?prefs.Size:-1,i=>prefs=prefs.SetOption("output","") with {Size=i});
         Choices(Caps,Preferences.Caps,prefs.Overrides.ContainsKey("frame_rate")?-1:prefs.Cap,i=>prefs=prefs.Reset("frame_rate") with {Cap=i});
         Choices(Details,Preferences.Details,prefs.Detail,i=>prefs=prefs.Reset("texture_detail") with {Detail=i});
@@ -160,39 +143,69 @@ public partial class MainWindow : Window
         Choices(Schedules,["Standard","Recovery"],prefs.Schedule==2?1:0,i=>prefs=prefs with {Schedule=i==1?2:0});
     }
 
+    public static string LauncherVersion => Engine.ReleaseVersion;
     bool syncingQuick;
+    // Use stable setting keys, not menu indices: available providers depend
+    // on the adapter and on whether the user has enabled Recovery or reduced RT.
+    sealed record Provider(string Key,string Label)
+    {
+        public override string ToString()=>Label;
+    }
+
     void SyncQuickOptions()
     {
-        if(gpu.IsAmd)return;
-        syncingQuick=true;
-        try {
-            OutputLabel.Visibility=GenerationLabel.Visibility=Visibility.Collapsed;
-            QuickScaling.Visibility=QuickGeneration.Visibility=Visibility.Visible;
-            QuickScaling.ItemsSource??=gpu.IsGtx?new[]{"FSR SR","XeSS SR","Game TAAU"}:new[]{"DLSS SR","FSR SR","XeSS SR","Game TAAU","Auto"};
-            QuickGeneration.ItemsSource??=gpu.IsGtx?new[]{"FSR FG","XeSS FG"}:new[]{"DLSS FG","FSR FG","XeSS FG","Auto FG"};
-            QuickScaling.SelectedIndex=gpu.IsGtx?Array.IndexOf(new[]{"fsr","xess","off"},prefs.ActualUpscaler):prefs.ActualUpscaler switch {"dlss"=>0,"fsr"=>1,"xess"=>2,"off"=>3,_=>4};
-            QuickGeneration.SelectedIndex=gpu.IsGtx?Array.IndexOf(new[]{"fsr","xess"},prefs.Generator):prefs.Generator switch {"dlss"=>0,"fsr"=>1,"xess"=>2,_=>3};
-            QuickScaling.ToolTip="Upscaler / "+prefs.UpscaleLabel+". Choose quality in Upscaling. Output resolution is independent.";
-            QuickGeneration.ToolTip="Frame generator. Use XeSS FG with DLSS, FSR or XeSS upscaling. Restart to change the generator.";
-        } finally {syncingQuick=false;}
+        static void Pick(ComboBox box,List<Provider> items,string key)
+        {
+            if(box.ItemsSource is not List<Provider> current || !current.SequenceEqual(items))
+                box.ItemsSource=items;
+            box.SelectedIndex=items.FindIndex(item=>item.Key==key);
+        }
+        var scaling=new List<Provider>();
+        var generators=new List<Provider>();
+        if(gpu.IsRtx) {
+            scaling.Add(new("dlss","DLSS SR"));
+            generators.Add(new("dlss","DLSS FG"));
+        }
+        if(gpu.IsAmd)scaling.Add(new("off","Game TAAU"));
+        scaling.Add(new("fsr","FSR SR"));
+        scaling.Add(new("xess","XeSS SR"));
+        if(!gpu.IsAmd)scaling.Add(new("off","Game TAAU"));
+        generators.Add(new("fsr","FSR FG"));
+        generators.Add(new("xess","XeSS FG"));
+        if(gpu.IsRtx) {
+            scaling.Add(new("default","Auto"));
+            generators.Add(new("default","Auto FG"));
+        }
+        if(prefs.SupportsUpscaler("anr-sr"))scaling.Add(new("anr-sr","ANR SR · Beta"));
+        if(prefs.SupportsUpscaler("anr-rr"))scaling.Add(new("anr-rr","ANR RR · Beta"));
+        if(prefs.AnrEnabled)generators.Add(new("anr","ANR FG"));
+        Pick(QuickScaling,scaling,prefs.EffectiveUpscaler);
+        Pick(QuickGeneration,generators,prefs.AnrFg?"anr":prefs.Generator);
+        QuickScaling.ToolTip=prefs.Schedule==2 ? "ANR is unavailable in Recovery." :
+            prefs.ReducedRt ? "Select Hardware in World & effects for ANR RR." :
+            "ANR SR · Super Resolution (Beta)\nANR RR · Ray Reconstruction with upscaling (Beta)";
+        QuickGeneration.ToolTip=prefs.AnrEnabled?"ANR FG uses 2×. Select another generator to restore its multiplier.":"Select ANR SR or ANR RR for ANR 2× frame generation.";
     }
 
     void QuickOption_Changed(object sender,SelectionChangedEventArgs e)
     {
-        if(syncingQuick || sender is not ComboBox box || box.SelectedIndex<0)return;
+        if(syncingQuick || busy || sender is not ComboBox {SelectedItem:Provider item} box)return;
         Guard(()=>{
-            bool scaling=box==QuickScaling;
-            string[] values=scaling?["dlss","fsr","xess","off","default"]:["dlss","fsr","xess","default"];
-            if(gpu.IsGtx)values=scaling?["fsr","xess","off"]:["fsr","xess"];
-            var p=Profile.WithValue(prefs,scaling?"upscaler":"frame_generator",values[box.SelectedIndex]);
-            Set(p);
+            if(box==QuickScaling)
+                prefs=Profile.WithValue(prefs,"upscaler",item.Key);
+            else if(item.Key=="anr")
+                prefs=prefs.SetOption("anrFg","On");
+            else
+                prefs=Profile.WithValue(prefs.SetOption("anrFg",""),"frame_generator",item.Key);
+            Set(prefs);
+            if(box==QuickScaling && item.Key=="fsr" && gpu.IsAmd && !Engine.FsrReady(prefs.Runtime))
+                Status.Text="Choose Download from GitHub for FSR, or select TAAU.";
         });
     }
 
     void SyncFeatures()
     {
         if(gpu.IsAmd)prefs=prefs.ForDevice(gpu);
-        SyncQuickOptions();
         bool Feature(CheckBox box,bool selected,string file)
         {
             bool exists=!gpu.IsAmd && !gpu.IsGtx && Engine.Installed(prefs.Runtime,file);
@@ -207,8 +220,8 @@ public partial class MainWindow : Window
         Sync.IsChecked=prefs.NoTearing;
         bool nr=Feature(Neural,prefs.Neural,Engine.NrFile);
         bool rr=Feature(Ray,prefs.UseRayReconstruction,Engine.RrFile);
-        if(prefs.ReducedRt)Ray.IsEnabled=false;
-        Ray.ToolTip=prefs.ReducedRt?"Select Hardware in World & effects and restart to enable Ray Reconstruction.":"Use the DLSS ray denoiser for reflections and shadows.";
+        if(prefs.ReducedRt || prefs.AnrEnabled)Ray.IsEnabled=false;
+        Ray.ToolTip=prefs.AnrEnabled?"Turn off ANR to use DLSS Ray Reconstruction.":prefs.ReducedRt?"Select Hardware in World & effects and restart to enable Ray Reconstruction.":"Use the DLSS ray denoiser for reflections and shadows.";
         bool mfg=gpu.IsRtx && Engine.MfgCandidates(prefs).Any(File.Exists);
         Mfg.IsChecked=prefs.UnlockerSelected && gpu.IsRtx;
         Mfg.IsEnabled=mfg || Mfg.IsChecked==true;
@@ -227,7 +240,10 @@ public partial class MainWindow : Window
         bool xe=gpu.IsAmd && prefs.Generator=="xess";
         Frames.ToolTip=xe?"Requested maximum. Current XeSS on Radeon supports 2x. Diagnostics reports actual output.":null;
         string[] labels=xe?["Off","2×","≤3×","≤4×"]:["Off","2×","3×","4×"];
-        Choices(Frames,labels.Take(max).ToArray(),prefs.FG-1,i=>prefs=prefs.Reset("frame_generation") with {FG=i+1});
+        if(prefs.AnrFg)Choices(Frames,["Off","2×"],1,i=>{
+            if(i==0)Set(prefs.SetOption("anrFg","").Reset("frame_generation") with {FG=1});
+        });
+        else Choices(Frames,labels.Take(max).ToArray(),prefs.FG-1,i=>prefs=prefs.Reset("frame_generation") with {FG=i+1});
         Reuse.IsEnabled=Preferences.IsCache(prefs.Cache);
         Reuse.IsChecked=prefs.Shared!=null;
         CachePath.ToolTip=CacheInfo.ToolTip=Reuse.ToolTip=prefs.Shared ?? "Select a cache folder containing shaders or pipelines.";
@@ -323,7 +339,6 @@ public partial class MainWindow : Window
 
     void Describe()
     {
-        OutputLabel.Text=prefs.Pick("output","Resolution");
         Activity.Text=SessionLabel();
         var baseName=prefs.Pick("pcPreset");
         var plan=PcPresets.Plans.Any(x=>x.Name==baseName)?baseName:"Custom";
@@ -331,7 +346,7 @@ public partial class MainWindow : Window
             (prefs.On("ultimateEdition")?"\nUltimate Edition":"");
 
         PolicyLabel.Text=(prefs.Overrides.ContainsKey("frame_rate")?"AUTO CAP":Preferences.Caps[prefs.Cap]+" FPS CAP");
-        RenderSummary.Text=$"{prefs.Resolution}   /   {prefs.UpscaleLabel}   /   "+(prefs.FG>1?$"{(gpu.IsAmd && prefs.Generator=="xess"?"Up to ":"")}{prefs.FG}× FG":"FG off");
+        RenderSummary.Text=$"{prefs.Resolution}   /   {prefs.UpscaleLabel}   /   "+(prefs.AnrFg?"ANR 2× FG":prefs.FG>1?$"{(gpu.IsAmd && prefs.Generator=="xess"?"Up to ":"")}{prefs.FG}× FG":"FG off");
         PlayLabel.FontSize=prefs.Best?14:16;
         PlayLabel.Text="Play • "+prefs.FocusName;
         StudioPlay.Content=PlayLabel.Text;
@@ -353,10 +368,10 @@ public partial class MainWindow : Window
         }
         if(prefs.Generator=="xess" && prefs.FG>1)
             FilesInfo.Text="XeSS FG   /   Current AMD and NVIDIA runtime limit is 2x.";
-        if((prefs.Generator=="xess" && prefs.FG>1 || prefs.ActualUpscaler=="xess") &&
+        if((!prefs.AnrFg && prefs.Generator=="xess" && prefs.FG>1 || prefs.EffectiveUpscaler=="xess") &&
             !Engine.Installed(prefs.Runtime,@"xess\libxess_fg.dll"))
             FilesInfo.Text="Choose Download from GitHub in Setup for XeSS.";
-        if(prefs.FG>1 && prefs.ActualUpscaler=="off")
+        if(!prefs.AnrEnabled && prefs.FG>1 && prefs.ActualUpscaler=="off")
             FilesInfo.Text="Frame generation requires an upscaler. Select FSR or XeSS.";
         FullVram.IsChecked=prefs.On("fullVram");
         FullVram.IsEnabled=prefs.Schedule!=2;
@@ -538,7 +553,7 @@ public partial class MainWindow : Window
                 Game_Click(this,new RoutedEventArgs());
                 if(picking || !File.Exists(prefs.Exe))return;
             }
-            if(!shaders && prefs.FG>1 && prefs.ActualUpscaler=="off"){
+            if(!shaders && !prefs.AnrEnabled && prefs.FG>1 && prefs.ActualUpscaler=="off"){
                 if(!Confirm("Game TAAU cannot supply frame generation. Turn frame generation off and continue?"))return;
                 Set(prefs.Reset("frame_generation") with {FG=1,Mfg=false});
             }

@@ -52,6 +52,7 @@ public partial class MainWindow
     void PickRow(string title,string hint,string[] list,string value,Action<string> save,string timing="")
     {
         static string Pretty(string v)=>v switch {
+            "anr-sr"=>"ANR SR · Beta","anr-rr"=>"ANR RR · Beta",
             "dlss"=>"DLSS","fsr"=>"FSR","xess"=>"XeSS","rcas"=>"RCAS","cas"=>"CAS","sdl"=>"SDL",
             "default"=>"Game default", "native"=>"Native","2x"=>"2×","3x"=>"3×","4x"=>"4×",
             _=>v.Length>0?char.ToUpperInvariant(v[0])+v[1..]:v
@@ -61,7 +62,7 @@ public partial class MainWindow
         box.SelectionChanged+=(_,_)=>Guard(()=>{
             if(box.SelectedIndex<0)return;
             save(list[box.SelectedIndex]);BuildSettings();SyncFeatures();Describe();prefs.Store(configHome);Status.Text=title+" saved.";
-            if(title=="Frame generator")
+            if(title is "Frame generator" or "Upscaler")
                 Dispatcher.BeginInvoke(new Action(()=>{if(section==5)Guard(RenderSection);}));
         });
         AddRow(title,hint,box,timing);
@@ -113,11 +114,17 @@ public partial class MainWindow
         foreach(string key in fields)
         {
             if((gpu.IsAmd || gpu.IsGtx) && key is "neural_rendering" or "neural_rendering_scale" or "ray_reconstruction" or "reflex" or "frame_warp" or "frame_warp_reach")continue;
-            if(prefs.ReducedRt && key=="ray_reconstruction")continue;
+            if((prefs.ReducedRt || prefs.AnrEnabled) && key=="ray_reconstruction")continue;
             var def=Profile.Catalog.Single(o=>o.Key==key);
             string current=effective.GetValueOrDefault(key,saved.GetValueOrDefault(key,"default"));
+            if(key=="upscaler") {
+                string[] available=def.Values.Where(v=>prefs.SupportsUpscaler(v) && (v!="dlss" || gpu.IsRtx)).ToArray();
+                if(gpu.IsRtx)available=["default",..available];
+                PickRow(def.Label,def.Help,available,current,v=>prefs=Profile.WithValue(prefs,key,v),def.Timing);
+                continue;
+            }
             PickRow(key=="panel_scale"?"F9   /   Display size":def.Label,gpu.IsAmd && key=="frame_generation" && prefs.Generator=="xess"?"Requested XeSS ceiling. Radeon currently supports up to 2x. Check Diagnostics for measured output.":def.Help.Replace("vodka.exe","the core").Replace("Get Runtimes in System.","See System & logs."),
-                (gpu.IsAmd || gpu.IsGtx) && key is "upscaler" or "frame_generator" ? def.Values.Where(v=>v!="dlss").ToArray() : ["default",..(key=="frame_generation"?def.Values.Take(prefs.MaxFG(gpu)):def.Values)],current,v=>prefs=Profile.WithValue(prefs,key,v),def.Timing);
+                (gpu.IsAmd || gpu.IsGtx) && key=="frame_generator" ? def.Values.Where(v=>v!="dlss").ToArray() : ["default",..(key=="frame_generation"?def.Values.Take(prefs.MaxFG(gpu)):def.Values)],current,v=>prefs=Profile.WithValue(prefs,key,v),def.Timing);
         }
     }
 

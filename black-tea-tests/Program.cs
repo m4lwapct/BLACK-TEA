@@ -39,6 +39,18 @@ class Tests
     [STAThread]
     static void Main(string[] args)
     {
+        if(args.Length==2 && args[0]=="--verify-anr") {
+            var verified=AnrRuntime.Resolve(args[1]);
+            var pending=new Dictionary<string,string>();
+            var pref=new Preferences("","","",0,1,1);
+            AnrRuntime.Register(pending,pref,args[1]);
+            Check(!pref.AnrEnabled && pending["BLACK_TEA_ANR_DLL"]==verified,"F10 can opt in after non-ANR launch");
+            pending.Clear();
+            AnrRuntime.Register(pending,pref with {Schedule=2},args[1]);
+            Check(pending.Count==0,"Recovery skips optional registration");
+            Console.WriteLine(verified);
+            return;
+        }
         if(args.Length>=2 && args[0]=="--scan-only")
         {
             foreach(var path in args.Skip(1))
@@ -310,7 +322,7 @@ class Tests
             var ultraTest=Profile.WithValue(demo.Focus(3),"draw_scale","75%").SetOption("rawReflections","On");
             var ue=Engine.StartInfo(ultraTest,card,false,tmp);
             var bestTest=Engine.StartInfo(ultraTest.Focus(4).SetOption("rawReflections",""),card,false,tmp);
-            Check(ue.ArgumentList.Contains("series-x") && ue.Environment["BLACK_TEA_SCENE_PROFILE"]=="auto" && ue.Environment["BLACK_TEA_FOCUS"]=="ULTRA" && ue.Environment["LARP_TEXTURE_DETAIL"]=="full" && !ue.Environment.ContainsKey("LARP_DRAW_SCALE") && ue.Environment["LARP_TITLE_DENOISERS"]=="reflections","ULTRA and RAW");
+            Check(ue.ArgumentList.Contains("series-x") && ue.Environment["BLACK_TEA_SCENE_PROFILE"]=="auto" && ue.Environment["BLACK_TEA_FOCUS"]=="ULTRA" && ue.Environment["LARP_TEXTURE_DETAIL"]=="full" && !ue.Environment.ContainsKey("LARP_DRAW_SCALE") && ue.Environment["BLACK_TEA_REFLECTIONS"]=="raw" && !ue.Environment.ContainsKey("LARP_TITLE_DENOISERS"),"ULTRA and RAW");
             Check(bestTest.ArgumentList.Contains("series-s") && !bestTest.Environment.ContainsKey("BLACK_TEA_ULTRA") && !bestTest.Environment.ContainsKey("LARP_TITLE_DENOISERS") && bestTest.Environment["BLACK_TEA_VRAM"]=="best","best stays independent of ultra and raw");
             var desktop=new Machine(new Gpu("NVIDIA GeForce RTX 5080",16384),32768,16,3840,2160);
             Check(Gpu.Parse("TEA_GPU\t10de\t8192\tdxgi\tNVIDIA GeForce RTX 4060\r\n") is {IsRtx:true,MiB:8192} &&
@@ -889,6 +901,71 @@ class Tests
                     preview.SetActivity(false);
                     Check(preview.Activity.Text=="IN SESSION   /   PS5 PRO+RT   /   GIVE THE BEST","session label shows profile and priority");
                     preview.OpenHome();
+                    var beforeAnr=Preferences.Load(adapter,playHome);
+                    Check(preview.AnrOff.IsChecked==true && !preview.AnrFgPick.IsEnabled,"ANR defaults off, "+adapter.Name);
+                    preview.HomePortrait.Follow(-3,2);
+                    Check(preview.HomePortrait.Angle==-8,"home pointer clamps to eight degrees");
+                    preview.HomePortrait.Follow(0,0);
+                    Check(preview.HomePortrait.Angle==0,"home pointer returns to neutral");
+                    void ClickAnr(System.Windows.Controls.Primitives.ToggleButton button) {
+                        button.IsChecked=true;
+                        button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    }
+                    ClickAnr(preview.AnrSr);
+                    var srChoice=Preferences.Load(adapter,playHome);
+                    Check(srChoice.AnrMode=="sr" && preview.AnrFgPick.IsEnabled && preview.RenderSummary.Text.Contains("ANR SR"),"SR persists without changing the profile");
+                    ClickAnr(preview.AnrRr);
+                    ClickAnr(preview.AnrFgPick);
+                    var rrChoice=Preferences.Load(adapter,playHome);
+                    var anrEnv=Engine.StartInfo(rrChoice,adapter,false,playHome,new RuntimeFiles("","",null,new(){["BLACK_TEA_ANR_DLL"]="sdk"})).Environment;
+                    Check(rrChoice.AnrFg && !rrChoice.UseRayReconstruction && rrChoice.OutputFg==2 &&
+                          anrEnv["BLACK_TEA_ANR"]=="rr" && anrEnv["BLACK_TEA_ANR_FG"]=="1" && anrEnv["BLACK_TEA_ANR_DLL"]=="sdk" &&
+                          anrEnv["LARP_FRAME_GENERATOR"]=="fsr" && anrEnv["LARP_FRAME_GENERATION"]=="2" &&
+                          preview.RenderSummary.Text.Contains("ANR RR") && preview.RenderSummary.Text.Contains("ANR 2× FG"),
+                          "ANR RR with 2x provider, "+adapter.Name);
+                    Check(!RuntimePackages.Select(rrChoice,adapter,false).Any(x=>x is "FSR" or "Streamline" or "DLSSRR" or "DLSS" or "XeSS"),
+                          "native ANR does not require the other SDKs");
+                    Check(!Engine.StartInfo(rrChoice,adapter,true,playHome).Environment.Keys.Any(k=>k.StartsWith("BLACK_TEA_ANR")),"no ANR in shader prep");
+                    Check(rrChoice.SetOption("sceneRt","Reduced").AnrMode=="sr" && !(rrChoice with {Schedule=2}).AnrEnabled,"respect RT and Recovery modes");
+                    Check(!rrChoice.SetOption("anr","unknown").AnrEnabled,"unrecognized provider defaults off");
+                    ClickAnr(preview.AnrOff);
+                    var restored=Preferences.Load(adapter,playHome);
+                    Check(!restored.AnrEnabled && !restored.AnrFg && restored.FG==beforeAnr.FG &&
+                          restored.ActualUpscaler==beforeAnr.ActualUpscaler && restored.Generator==beforeAnr.Generator &&
+                          !Engine.StartInfo(restored,adapter,false,playHome).Environment.Keys.Any(k=>k.StartsWith("BLACK_TEA_ANR")),
+                          "off restores prior settings and generator");
+                    preview.ShowPage(0);
+                    var up=preview.QuickScaling;
+                    var gen=preview.QuickGeneration;
+                    void ChooseProvider(System.Windows.Controls.ComboBox box,string label) {
+                        Check(box.IsEnabled && box.Visibility==Visibility.Visible && box.Items.Count>1,"picker remains interactive for "+label);
+                        box.SelectedItem=box.Items.Cast<object>().Single(m=>m.ToString()==label);
+                        Check(box.Text==label,"picker confirms "+label);
+                    }
+                    ChooseProvider(up,"ANR SR · Beta");
+                    Check(preview.AnrSr.IsChecked==true && preview.QualityPick.IsEnabled,"Launch SR updates Home");
+                    ChooseProvider(up,"ANR RR · Beta");
+                    Check(preview.AnrRr.IsChecked==true,"Launch RR updates Home");
+                    ChooseProvider(gen,"FSR FG");
+                    Check(!preview.AnrFgPick.IsChecked.GetValueOrDefault() && preview.Frames.IsEnabled,"ANR generator can be changed from Launch");
+                    ChooseProvider(gen,"ANR FG");
+                    Check(preview.AnrFgPick.IsChecked==true && preview.Frames.Children.Count==2,"switch back to ANR 2x");
+                    ChooseProvider(up,"FSR SR");
+                    Check(preview.AnrOff.IsChecked==true && !preview.AnrFgPick.IsEnabled &&
+                          !Preferences.Load(adapter,playHome).AnrEnabled,"Launch releases ANR");
+                    ClickAnr(preview.AnrSr);
+                    Check(up.IsEnabled && up.Text=="ANR SR · Beta" && up.Items.Count>=5,"Home keeps Launch usable");
+                    var synced=Profile.Write(Preferences.Load(adapter,playHome),adapter,playHome);
+                    var syncedFile=Profile.SettingPath(synced,playHome);
+                    Check(Profile.Read(syncedFile)["upscaler"]=="anr-sr" && synced.ActualUpscaler=="fsr","launcher writes SR without losing fallback");
+                    foreach(var value in new[]{"anr-rr","xess","anr-sr","off"}) {
+                        Profile.Merge(syncedFile,new(){["upscaler"]=value});
+                        synced=Profile.Sync(synced,playHome).ForDevice(adapter);
+                        Check(synced.EffectiveUpscaler==value && Profile.Values(synced,adapter)["upscaler"]==value,
+                              "F10 sync "+value+" "+adapter.Name);
+                    }
+                    ChooseProvider(up,"Game TAAU");
+                    preview.OpenHome();
                     for(int model=0;model<4;model++)
                     for(int style=0;style<3;style++)
                     for(int reflection=0;reflection<3;reflection++) {
@@ -902,7 +979,7 @@ class Tests
                             homeEnv["BLACK_TEA_SCENE_PROFILE"]==choice.SceneProfile(adapter) &&
                             homeEnv["BLACK_TEA_FOCUS"]==Preferences.FocusNames[style] &&
                             (homeEnv.TryGetValue("BLACK_TEA_REFLECTIONS",out var mode)?mode:"game")==new[]{"game","enhanced","raw"}[reflection] &&
-                            homeEnv.ContainsKey("LARP_TITLE_DENOISERS")== (reflection==2) &&
+                            !homeEnv.ContainsKey("LARP_TITLE_DENOISERS") &&
                             preview.Reflections.IsEnabled && choice.ReflectionMode==new[]{"Game","Enhanced","RAW"}[reflection] &&
                             Profile.Values(choice,adapter)["draw_scale"]=="100%",
                             $"home profile {model} style {style} reflections {reflection} on {adapter.Name}");
@@ -983,16 +1060,16 @@ class Tests
                     window.ShowPage(13);
                     Check(window.PcCards.Children.Count==5 && window.PlanDetails.Text.Contains("FPS"),"PC preset page");
                     var amdWindow=new MainWindow(rx,rtxPrefs,radeonHome);
-                    Check(amdWindow.RadeonChoices.Children.Count==3 && amdWindow.RtxRow.Visibility==Visibility.Collapsed &&
+                    Check(amdWindow.QuickScaling.Items.Count==5 && amdWindow.QuickScaling.IsEnabled && amdWindow.RtxRow.Visibility==Visibility.Collapsed &&
                         !amdWindow.Boost.IsEnabled && amdWindow.Frames.Children.Count==2,"Radeon device-specific Play controls");
-                    ((System.Windows.Controls.RadioButton)amdWindow.RadeonChoices.Children[1]).IsChecked=true;
+                    amdWindow.QuickScaling.SelectedIndex=1;
                     Check(Preferences.Load(rx,radeonHome).ActualUpscaler=="fsr","Radeon quick switch selects FSR");
-                    ((System.Windows.Controls.RadioButton)amdWindow.RadeonChoices.Children[0]).IsChecked=true;
+                    amdWindow.QuickScaling.SelectedIndex=0;
                     Check(Preferences.Load(rx,radeonHome).ActualUpscaler=="off","Radeon quick switch restores TAAU");
-                    ((System.Windows.Controls.RadioButton)amdWindow.RadeonGenerator.Children[1]).IsChecked=true;
+                    amdWindow.QuickGeneration.SelectedIndex=1;
                     Check(amdWindow.Frames.Children.Count==4,"XeSS request selector");
                     ((System.Windows.Controls.RadioButton)amdWindow.Frames.Children[3]).IsChecked=true;
-                    ((System.Windows.Controls.RadioButton)amdWindow.RadeonChoices.Children[1]).IsChecked=true;
+                    amdWindow.QuickScaling.SelectedIndex=1;
                     if(args.Contains("--amd-preview")) {
                         var surface=amdWindow.Surface;
                         surface.Measure(new Size(1136,742));
@@ -1005,9 +1082,9 @@ class Tests
                     }
                     var stored=Preferences.Load(rx,radeonHome);
                     Check(stored.FG==4 && stored.Generator=="xess" && stored.ActualUpscaler=="fsr","Radeon saves XeSS maximum independently");
-                    ((System.Windows.Controls.RadioButton)amdWindow.RadeonGenerator.Children[0]).IsChecked=true;
+                    amdWindow.QuickGeneration.SelectedIndex=0;
                     Check(Preferences.Load(rx,radeonHome).FG==2,"returning to FSR restores the 2x ceiling");
-                    ((System.Windows.Controls.RadioButton)amdWindow.RadeonChoices.Children[0]).IsChecked=true;
+                    amdWindow.QuickScaling.SelectedIndex=0;
                     amdWindow.ShowPage(5);
                     Check(amdWindow.Rows.Children.Count>=5,"Radeon upscaling page");
                     static System.Windows.Controls.ComboBox ChoiceAt(MainWindow view, int idx) =>
@@ -1167,6 +1244,13 @@ class Tests
                 window.SetupTab.IsChecked=true;
                 window.ModeTab.IsChecked=true;
                 view.Measure(new Size(1136,742));view.Arrange(new Rect(0,0,1136,742));view.UpdateLayout();
+                if(args.Contains("--anr-preview")) {
+                    window.OutputTab.IsChecked=true;
+                    window.QuickTab.IsChecked=true;
+                    window.QuickScaling.SelectedItem=window.QuickScaling.Items.Cast<object>().Single(m=>m.ToString()=="ANR RR · Beta");
+                    window.QuickGeneration.SelectedItem=window.QuickGeneration.Items.Cast<object>().Single(m=>m.ToString()=="ANR FG");
+                    view.Measure(new Size(1136,742));view.Arrange(new Rect(0,0,1136,742));view.UpdateLayout();
+                }
                 var optionsBitmap=new RenderTargetBitmap(1136,742,96,96,PixelFormats.Pbgra32);
                 optionsBitmap.Render(view);
                 var optionsPng=new PngBitmapEncoder();optionsPng.Frames.Add(BitmapFrame.Create(optionsBitmap));
@@ -1179,6 +1263,21 @@ class Tests
                 var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(bitmap));
                 using var output=File.Create(args[i+1]);
                 png.Save(output);
+                if(args.Contains("--demo")) {
+                    window.AnrRr.IsChecked=true;
+                    window.AnrRr.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    window.AnrFgPick.IsChecked=true;
+                    window.AnrFgPick.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    window.Headline.Text="Ready to continue";
+                    window.HomeAction.Text="Play";
+                    window.HomePortrait.Follow(-.88,.53);
+                    view.Measure(new Size(1136,742));view.Arrange(new Rect(0,0,1136,742));view.UpdateLayout();
+                    var pose=new RenderTargetBitmap(1136,742,96,96,PixelFormats.Pbgra32);
+                    pose.Render(view);
+                    var motion=new PngBitmapEncoder();motion.Frames.Add(BitmapFrame.Create(pose));
+                    using(var active=File.Create(Path.ChangeExtension(args[i+1],"anr.png")))motion.Save(active);
+                    window.HomePortrait.Follow(0,0);
+                }
                 portrait.Pose(4);
                 Check(portrait.Angle>4 && portrait.Angle<5,"slow 3D turn moves to the right");
                 portrait.Pose(12);

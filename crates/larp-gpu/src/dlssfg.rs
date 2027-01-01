@@ -139,6 +139,7 @@ impl Generator {
     pub fn name(self) -> &'static str {
         match self {
             Generator::Dlss => "DLSS",
+            Generator::Fsr if crate::dlss::anr::wants_fg() => "ANR",
             Generator::Fsr => "FSR",
         }
     }
@@ -328,7 +329,7 @@ pub fn status() -> String {
         return dlss_status(asked, most, active.then(|| SL_PRESENTS.load(Relaxed)));
     }
     let mut said = if active {
-        format!("FSR generates {count} to each frame ({}x), by {}.", count + 1, fsr_version())
+        format!("{} generates {count} to each frame ({}x), by {}.", generator.name(), count + 1, fsr_version())
     } else {
         format!("{}: taken at the title's next present.", generator.name())
     };
@@ -477,6 +478,12 @@ fn available_dlss() -> Result<u32, String> {
 /// The most frames FSR generates to one of the title's, or why it is not
 /// there: AMD's runtime, and a version of its frame generation for the card.
 fn available_fsr() -> Result<u32, String> {
+    if crate::dlss::anr::wants_fg(){
+        if CAMERA_SOURCE.get().is_none(){return Err(NO_CAMERA_HOOK.to_owned())}
+        if !crate::dlss::anr::supports_fg(){return Err("ANR FG not supported by this device".into())}
+        let _=FSR_VERSIONS.set(vec!["ANR 0.2.1".into()]);
+        return Ok(1)
+    }
     crate::ffx::prepare().map_err(|why| format!("AMD's FidelityFX runtime is not there: {why}"))?;
     if CAMERA_SOURCE.get().is_none() {
         return Err(NO_CAMERA_HOOK.to_owned());
@@ -1928,6 +1935,7 @@ pub(crate) fn present(
     let mut feature = p.feature.clone().filter(|f| f.made_for == wanted);
     let mut made = None;
     // Why the generation failed, if it did.
+    let mut interpolated=true;
     let mut failure: Option<String> = None;
     let swap_chain = p.swap_chain.as_raw();
     let frame_ms = p.step.as_secs_f32() * 1000.0;
@@ -1989,7 +1997,10 @@ pub(crate) fn present(
                     right,
                     forward,
                 };
-                failure = feature.context.generate(list, &frame).err();
+                match feature.context.generate(list,&frame){
+                    Ok(generated)=>interpolated=generated,
+                    Err(reason)=>failure=Some(reason),
+                }
                 let to_show: Vec<_> = pictures
                     .generated
                     .iter()
@@ -2045,6 +2056,12 @@ pub(crate) fn present(
     p.failures = 0;
     p.anew = false;
     p.earlier = Some(view);
+    // ANR declined a scene cut. Present only the real frame and preserve
+    // the history it just seeded, avoiding an endless reset cycle.
+    if !interpolated {
+        p.show(host,Shown::Kept);
+        return true;
+    }
     RESETS.fetch_add(u64::from(reset), Relaxed);
     GENERATED[generator.index()].fetch_add(u64::from(each), Relaxed);
     // The first generated frame now; the others and the title's own at

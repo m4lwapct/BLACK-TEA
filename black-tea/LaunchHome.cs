@@ -8,9 +8,44 @@ namespace BlackTea;
 
 public partial class MainWindow
 {
+    // Animate only while tracking the pointer or settling back to rest.
+    readonly System.Windows.Threading.DispatcherTimer followTimer=new(
+        System.Windows.Threading.DispatcherPriority.Render){Interval=TimeSpan.FromMilliseconds(17)};
+    Vector pointerTarget, pointerPose;
+    bool CanFollow => IsActive && IsVisible && Landing.IsVisible && !busy &&
+        !InvitationVisible && WindowState!=WindowState.Minimized && SystemParameters.ClientAreaAnimation;
+
+    void StopFollow()
+    {
+        followTimer.Stop();
+        pointerPose=pointerTarget=default;
+        HomePortrait.Follow(0,0);
+    }
+
+    void TrackPointer()
+    {
+        if(!CanFollow){StopFollow();return;}
+        var delta=pointerTarget-pointerPose;
+        if(delta.LengthSquared<.00004){pointerPose=pointerTarget;followTimer.Stop();}
+        else pointerPose+=delta*.19;
+        HomePortrait.Follow(pointerPose.X,pointerPose.Y);
+    }
+
     bool syncingHome;
     void BuildHome()
     {
+        HomePortrait.HomeView();
+        followTimer.Tick+=(_,_)=>TrackPointer();
+        PreviewMouseMove+=(_,e)=>{
+            if(!CanFollow)return;
+            var p=e.GetPosition(Landing);
+            pointerTarget=new Vector(p.X/568-1,p.Y/371-1);
+            if(!followTimer.IsEnabled)followTimer.Start();
+        };
+        MouseLeave+=(_,_)=>{pointerTarget=default;if(CanFollow)followTimer.Start();};
+        Landing.IsVisibleChanged+=(_,_)=>StopFollow();
+        Deactivated+=(_,_)=>StopFollow();
+        Closed+=(_,_)=>StopFollow();
         void Group(Panel panel,string[] labels,Func<int,Preferences> change)
         {
             for(int i=0;i<labels.Length;i++){
@@ -39,6 +74,7 @@ public partial class MainWindow
         if(HomeProfiles.Children.Count==0)return;
         syncingHome=true;
         try {
+            SyncAnr();
             ((RadioButton)HomeProfiles.Children[Array.IndexOf(Preferences.ConsoleChoices,prefs.ConsoleChoice)]).IsChecked=true;
             ((RadioButton)HomeStyles.Children[Array.IndexOf(Preferences.PlayOrder,prefs.PlayId)]).IsChecked=true;
             ((RadioButton)HomeReflections.Children[Array.IndexOf(ReflectionValues,prefs.ReflectionMode)]).IsChecked=true;

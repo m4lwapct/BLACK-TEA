@@ -76,6 +76,18 @@ internal sealed class TeaPortrait : Grid
         wrist.Angle=lift-.075*yaw.Angle+.65*weight*Math.Sin(2*phase-.35);
     }
 
+    readonly TranslateTransform skylineOffset=new();
+    internal void Follow(double x,double y)
+    {
+        x=Math.Clamp(x,-1,1);
+        y=Math.Clamp(y,-1,1);
+        yaw.Angle=8*x;
+        nod.Angle=4*y;
+        wrist.Angle=-2*x-2*y;
+        skylineOffset.X=-11*x;
+        skylineOffset.Y=-5*y;
+    }
+
     public TeaPortrait()
     {
         drift.Tick+=TickDrift;
@@ -86,7 +98,7 @@ internal sealed class TeaPortrait : Grid
         ClipToBounds=true;
         ToolTip="Drag to turn • Arrow keys to tilt • Double-click or Home to reset";
         System.Windows.Automation.AutomationProperties.SetName(this,"Interactive 3D portrait. Arrow keys rotate. Home resets.");
-        Children.Add(new Skyline(sun){IsHitTestVisible=false});
+        Children.Add(new Skyline(sun){IsHitTestVisible=false,RenderTransform=skylineOffset,Margin=new Thickness(-13,-7,-13,-7)});
         scene.Camera=new OrthographicCamera(new Point3D(772,-415,3000),new Vector3D(0,0,-1),new Vector3D(0,1,0),1680){NearPlaneDistance=1,FarPlaneDistance=4500};
         var world=new Model3DGroup();
         world.Children.Add(new AmbientLight(Color.FromRgb(215,204,205)));
@@ -137,6 +149,14 @@ internal sealed class TeaPortrait : Grid
         world.Children.Add(subject);
         scene.Children.Add(new ModelVisual3D {Content=world});
         Children.Add(scene);
+    }
+
+    internal void HomeView()
+    {
+        Focusable=false;
+        ToolTip=null;
+        System.Windows.Automation.AutomationProperties.SetName(this,"BLACK-TEA");
+        scene.Camera=new OrthographicCamera(new Point3D(817,-402,3000),new Vector3D(0,0,-1),new Vector3D(0,1,0),1180){NearPlaneDistance=1,FarPlaneDistance=4500};
     }
 
     void Solid(Model3DGroup parent,params (double y,double l,double r,double z,double depth)[] bands)
@@ -232,7 +252,8 @@ internal sealed class TeaPortrait : Grid
         {
             dc.PushTransform(new ScaleTransform(ActualWidth/470,ActualHeight/202));
             dc.DrawRectangle(new RadialGradientBrush(Color.FromRgb(87,13,22),Color.FromRgb(9,6,9)){Center=new(.43,.48),GradientOrigin=new(.43,.48),RadiusY=.8,RadiusX=.56},null,new Rect(0,0,470,202));
-            dc.DrawEllipse(sun,null,new Point(211,111),105,105);
+            var ry=Math.Min(105,105*ActualWidth*202/(470*Math.Max(1,ActualHeight)));
+            dc.DrawEllipse(sun,null,new Point(211,ry<90?88:111),105,ry);
             var night=Ink("#0B070A");
             for(int j=0;j<9;j++)
                 dc.DrawRectangle(night,null,new Rect(0,118+j*9,470,1+j*.82));

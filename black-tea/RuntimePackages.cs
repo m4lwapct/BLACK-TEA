@@ -23,14 +23,14 @@ internal static class RuntimePackages
         if(shaders)yield break;
         if(gpu.IsRtx){
             if(recommended || Engine.RequiresDlss(p,false))yield return "DLSS";
-            if(recommended || p.FG>1 && p.Generator=="dlss")yield return "Streamline";
+            if(recommended || !p.AnrFg && p.FG>1 && p.Generator=="dlss")yield return "Streamline";
             if(p.UseRayReconstruction)yield return "DLSSRR";
             if(p.Overrides.GetValueOrDefault("frame_warp")=="on")yield return "DLSSLATEWARP";
             if(p.Pick("dlssInt8")!="")yield return "DLSSINT8";
-            if(p.FG>1 && p.UnlockerSelected && p.Pick("mfgUnlocker")=="")yield return "MFG";
+            if(!p.AnrFg && p.FG>1 && p.UnlockerSelected && p.Pick("mfgUnlocker")=="")yield return "MFG";
         }
-        if((recommended && !gpu.IsRtx) || p.ActualUpscaler=="fsr" || (p.FG>1 && p.Generator=="fsr"))yield return "FSR";
-        if(p.ActualUpscaler=="xess" || p.FG>1 && p.Generator=="xess")yield return "XeSS";
+        if((recommended && !gpu.IsRtx) || !p.AnrEnabled && p.ActualUpscaler=="fsr" || (!p.AnrFg && p.FG>1 && p.Generator=="fsr"))yield return "FSR";
+        if(!p.AnrEnabled && p.ActualUpscaler=="xess" || !p.AnrFg && p.FG>1 && p.Generator=="xess")yield return "XeSS";
         if(p.Pick("dsInput")=="sdl")yield return "SDL3";
     }
 

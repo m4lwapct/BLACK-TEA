@@ -21,7 +21,6 @@ public partial class MainWindow
             i=>prefs=prefs.Preparation(PrepValues[i]));
         Choices(Reflections,ReflectionValues,Array.IndexOf(ReflectionValues,prefs.ReflectionMode),
             i=>prefs=prefs.Reflection(ReflectionValues[i]));
-        ScalingHeaders.Visibility=GenerationHeaders.Visibility=gpu.IsAmd?Visibility.Collapsed:Visibility.Visible;
     }
 
     static readonly int[] LaunchScales=[0,4,1,2,3,5];
@@ -72,7 +71,7 @@ public partial class MainWindow
                     if(!Engine.Installed(prefs.Runtime,Engine.NrFile))return;
                     next=prefs;
                 }
-                if(i>0 && next.ActualUpscaler=="off") {
+                if(i>0 && !next.AnrEnabled && next.ActualUpscaler=="off") {
                     QuickSummary();
                     Status.Text="Choose an upscaler before enabling DLSS 5.";
                     return;
@@ -103,11 +102,12 @@ public partial class MainWindow
     {
         syncingQuick=true;
         try {
+            SyncQuickOptions();
             SyncLaunchPicks();
             var quality=Profile.Values(prefs,gpu)["upscaler_mode"];
             QualityPick.ItemsSource??=new[]{"Native","Ultra quality","Quality","Balanced","Performance","Ultra performance","Game default"};
             QualityPick.SelectedIndex=Array.IndexOf(QualityValues,quality);
-            QualityPick.IsEnabled=prefs.ActualUpscaler!="off";
+            QualityPick.IsEnabled=prefs.AnrEnabled || prefs.ActualUpscaler!="off";
             OptionsBar.Visibility=gpu.IsAmd?Visibility.Collapsed:Visibility.Visible;
             RtxOptions.Content=gpu.IsRtx?"RTX options  ›":"Upscaling  ›";
         } finally {syncingQuick=false;}
@@ -121,11 +121,10 @@ public partial class MainWindow
         string[] labels=RuntimePackages.Select(prefs,gpu,true).ToArray();
         if(configHome!=Preferences.Home || packageKey==null)PackageSummary.Text=string.Join(" · ",labels);
         PackageSummary.ToolTip="Download missing packages from GitHub. Microsoft D3D12 comes from NuGet. "+string.Join(" · ",labels);
-        LatencyInfo.Text=(prefs.FG>1?$"{prefs.FG}× FG":"FG off")+(gpu.IsRtx?(prefs.Boost?" · Boost":" · Reflex "+(prefs.Overrides.GetValueOrDefault("reflex")=="off"?"off":"on")):"")+(prefs.On("vsync")?" · VSync":"");
-        if(gpu.IsAmd && prefs.Generator=="xess"){
-            GenerationLabel.Text="Requested limit";
+        LatencyInfo.Text=(prefs.AnrFg?"ANR 2× FG":prefs.FG>1?$"{prefs.FG}× FG":"FG off")+(gpu.IsRtx?(prefs.Boost?" · Boost":" · Reflex "+(prefs.Overrides.GetValueOrDefault("reflex")=="off"?"off":"on")):"")+(prefs.On("vsync")?" · VSync":"");
+        if(!prefs.AnrFg && gpu.IsAmd && prefs.Generator=="xess"){
             if(prefs.FG>=2)LatencyInfo.Text="XeSS FG · current limit 2×";
-        } else if(gpu.IsAmd)GenerationLabel.Text="Multiplier";
+        }
         LatencyInfo.ToolTip=LatencyInfo.Text;
         if(gpu.IsRtx && gpu.MaxGeneration==1 && prefs.FG>1){
             LatencyInfo.Text="FG on · may increase input lag";
@@ -133,17 +132,20 @@ public partial class MainWindow
         }
         Response.Content=beforeResponse!=null?"Undo changes":"Reduce latency";
         Response.ToolTip="60 FPS cap, VSync and frame generation off. RTX uses Reflex Boost with Frame Warp off. May increase power or show tearing.";
-        if(prefs.ActualUpscaler=="off" && prefs.FG>1)FilesInfo.Text="Select an upscaler for frame generation, or turn FG off.";
+        if(!prefs.AnrEnabled && prefs.ActualUpscaler=="off" && prefs.FG>1)FilesInfo.Text="Select an upscaler for frame generation, or turn FG off.";
         if(gpu.IsRtx && gpu.MaxGeneration==1 && prefs.FG>1)
             FilesInfo.Text="For lower input lag on RTX 30, try Reduce latency.";
+        if(prefs.AnrEnabled)FilesInfo.Text=prefs.AnrLabel+" · Beta"+(prefs.AnrFg?" · ANR 2× FG":"");
         AdvancedHint.Text=FilesInfo.Text;
         if(gpu.IsRtx && prefs.FG>1 && prefs.Overrides.GetValueOrDefault("frame_warp")=="on")
             FilesInfo.Text="Frame Warp + FG · watch for startup stalls";
-        else if(prefs.ActualUpscaler!="off" || prefs.FG<=1) {
+        else if(prefs.EffectiveUpscaler!="off" || prefs.FG<=1) {
             var features=new List<string>();
             if(prefs.Neural)features.Add($"DLSS 5 {prefs.ModelPercent(gpu)}%"+(prefs.On("nrTwice")?" · 2 passes":""));
             if(prefs.UseRayReconstruction)features.Add("Ray Reconstruction");
-            if(prefs.UnlockerSelected)features.Add("MFG");
+            if(prefs.UnlockerSelected && !prefs.AnrFg)features.Add("MFG");
+            if(prefs.AnrEnabled)features.Add(prefs.AnrLabel+" · Beta");
+            if(prefs.AnrFg)features.Add("ANR 2× FG");
             FilesInfo.Text=features.Count>0?string.Join("  ·  ",features):"Choose scaling and generated frames separately.";
         }
         FilesInfo.ToolTip=AdvancedHint.Text;
@@ -220,7 +222,7 @@ public partial class MainWindow
             var old=beforeResponse;
             // Undo only the fields affected by the one-click action.
             var result=prefs with {FG=old.FG, Boost=old.Boost, Mfg=old.Mfg, NoTearing=old.NoTearing, Cap=old.Cap};
-            result=result.SetOption("vsync",old.Pick("vsync")).SetOption("dlssInt8",old.Pick("dlssInt8"));
+            result=result.SetOption("anrFg",old.Pick("anrFg")).SetOption("vsync",old.Pick("vsync")).SetOption("dlssInt8",old.Pick("dlssInt8"));
             foreach(string k in new[]{"reflex","frame_generation","frame_rate","frame_warp"})
                 result=old.Overrides.TryGetValue(k,out var v)?Profile.WithValue(result,k,v):result.Reset(k);
             prefs=result;
@@ -230,6 +232,7 @@ public partial class MainWindow
                 (gpu.IsRtx?" Reflex Boost will be on and Frame Warp and INT8 will be off.":"")+
                 "\n\nThis can increase power use and allow tearing. Resolution and texture quality stay the same."))return;
             beforeResponse=prefs;
+            prefs=prefs.SetOption("anrFg","");
             prefs=gpu.IsRtx?prefs.Responsive():prefs.Reset("frame_generation","frame_rate").SetOption("vsync","") with {FG=1,NoTearing=false,Cap=0};
         }
         BuildSettings();Set(prefs);
@@ -275,7 +278,10 @@ public partial class MainWindow
                 var package=ids[i];
                 try {
                     CheckIdle();
-                    await Task.Run(()=>RuntimePackages.Install(package,Engine.Bin,progress,source.Token));
+                    if(package==AnrRuntime.Package)
+                        await Task.Run(()=>AnrRuntime.Install(progress,source.Token));
+                    else
+                        await Task.Run(()=>RuntimePackages.Install(package,Engine.Bin,progress,source.Token));
                 } catch(Exception ex) when(!source.IsCancellationRequested) {
                     throw new IOException(package+" could not be installed.\n"+ex.Message+
                         "\n\nRetry Download from GitHub, or select Use local runtimes. Completed packages are kept.",ex);
@@ -298,6 +304,8 @@ public partial class MainWindow
     {
         if(!shaders && gpu.IsRtx && prefs.Neural && !Engine.Installed(prefs.Runtime,Engine.NrFile))
             throw new IOException("DLSS 5 needs a separately supplied nvngx_dlssnr.dll. Choose Use local runtimes or turn DLSS 5 off in RTX options.");
+        if(!shaders && prefs.AnrEnabled && !AnrRuntime.Installed(Engine.Bin) &&
+           !await InstallPackages(new[]{AnrRuntime.Package}))return null;
         try {return await Task.Run(()=>Engine.Prepare(prefs,gpu,shaders));}
         catch(IOException) when(File.Exists(Engine.Core) && File.Exists(prefs.Exe)) {
             var ids=await Task.Run(()=>RuntimePackages.Missing(prefs,gpu,false,shaders));

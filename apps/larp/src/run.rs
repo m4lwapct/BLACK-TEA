@@ -420,8 +420,13 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<bool> {
         not_used(&format!("no import {missing}"));
         return Ok(false);
     }
-    // Each upscaler readied by itself: one missing leaves the other.
     let mut ready = false;
+    if std::env::var_os("BLACK_TEA_ANR_DLL").is_some(){
+        match dlss::prepare_anr(){
+            Ok(message)=>{println!("ANR           {message}");ready=true;}
+            Err(why)=>println!("ANR           unavailable: {why}. Using the configured fallback."),
+        }
+    }
     for (upscaler, name, prepared) in [
         (dlss::DLSS, "DLSS", dlss::prepare()),
         (dlss::FSR, "FSR", larp_hle::fsr::prepare()),
@@ -440,7 +445,7 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<bool> {
     }
     if !ready {
         crate::hooks::upscaler_fallback(image.base(), &mode);
-        not_used("none of DLSS, FSR and XeSS is there");
+        not_used("no DLSS, FSR, XeSS or ANR runtime is available");
         return Ok(false);
     }
     // The imports first: only the FidelityFX path calls them, and it is not

@@ -7,6 +7,7 @@ fn main() {
         return;
     }
     compile_native_hdr();
+    compile_reflections();
     let mut build = cc::Build::new();
     build
         .cpp(true)
@@ -63,6 +64,31 @@ fn compile_native_hdr() {
                 std::fs::write(&file, []).unwrap();
             }
             Err(e) => panic!("DXC could not start: {e}"),
+        }
+    }
+}
+
+/// Precompile both reflection profiles. No runtime DXC or extra render passes.
+fn compile_reflections() {
+    use std::{env, path::PathBuf, process::Command};
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let dxc = env::var_os("DXC").unwrap_or_else(|| "dxc.exe".into());
+    for hash in ["2dc364df5d3278b8", "940c2635dc1312f4", "34fb51b8a0312e82", "f0c91b4d2578f5bf"] {
+        let src = format!("../../shaders/replace/{hash}.compute.hlsl");
+        println!("cargo:rerun-if-changed={src}");
+        for mode in 0..=2 {
+            let target = out.join(format!("{hash}-{mode}.dxil"));
+            let result = Command::new(&dxc)
+                .args(["-nologo", "-E", "main", "-T", "cs_6_6", "-HV", "2021", "-O3", "-Qstrip_reflect"])
+                .arg(format!("-DBLACK_TEA_REFLECTIONS={mode}"))
+                .arg(&src).arg("-Fo").arg(&target).status();
+            match result {
+                Ok(status) => assert!(status.success(), "reflection shader {hash}-{mode} failed"),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && env::var_os("DXC").is_none() => {
+                    std::fs::write(&target, []).unwrap();
+                }
+                Err(e) => panic!("DXC could not start: {e}"),
+            }
         }
     }
 }

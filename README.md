@@ -4,14 +4,26 @@
 
 A Windows x64 launcher and rendering fork for NVIDIA and experimental AMD Radeon systems. Import VODKA saves, preview picture settings and reuse compatible shader caches.
 
-**BLACK-TEA 0.8.7 · [Published Windows builds](https://github.com/m4lwapct/BLACK-TEA/releases)** · [Quick start](#start-playing) · [Migration](#moving-from-vodka) · [Build](#build-and-verify) · [Release notes](RELEASE_NOTES.md) · [Persian guide](README.fa.md)
+**BLACK-TEA 0.8.8 · [Published Windows builds](https://github.com/m4lwapct/BLACK-TEA/releases)** · [Quick start](#start-playing) · [Migration](#moving-from-vodka) · [Build](#build-and-verify) · [Release notes](RELEASE_NOTES.md) · [Persian guide](README.fa.md)
 
 ![BLACK-TEA launcher with example settings](docs/black-tea/play.png)
+
+### ANR beta
+
+Move the pointer on Home to turn the portrait. Motion stops when the launcher loses focus, during gameplay and when Windows animations are disabled.
+
+Select **ANR SR** or **ANR RR** on Home, under **Launch → Resolution & FPS → Upscaler**, or in **F10 → Picture and rendering → Upscaler**. Select another provider in the same list to switch back. Both are in beta. RR includes upscaling and uses SR if a frame lacks ray guides. The optional **2× FG** switch uses ANR for frame generation. **Off** restores your previous providers. Recovery skips ANR.
+
+On first launch with ANR selected, confirm the optional 67 MiB download of the [Windows x64 native SDK 0.2.1](https://github.com/apex-compute/ANR/releases/tag/v0.2.1). The launcher verifies the archive and each model before installation. Launch once with ANR to make it available in F10. For an offline installation, extract the SDK and run the following command from the source directory.
+
+```powershell
+.\scripts\stage-anr.ps1 -SdkRoot C:\SDK\anr-sdk-windows-x64-0.2.1 -Destination .\dist\BLACK-TEA-Win64
+```
 
 ### Console profiles in 0.8.7
 
 - Choose a console profile, play style and reflection mode directly from Home. PC presets, console profiles and play styles start at 100% draw distance. Upgrading resets the previous scale once. To customize the distance, use World & effects or F10 after choosing a preset. Series S retains the game’s shadow settings.
-- Enhanced doubles screen-space samples and both dimensions of water reflections within each preset, including Series S. RAW uses the same higher sampling and skips the spatial filter. This can cause noise or artifacts.
+- Enhanced doubles screen-space samples and both dimensions of water reflections within each preset, including Series S. RAW uses the same higher sampling with stronger specular highlights and shorter history.
 - Choose Launch options for the full settings panel, or DLLs & setup to manage runtimes. Press Esc to return home. The Telegram invitation is available through Community.
 - PS5 PRO+RT uses the Series X renderer. Reduced RT skips its ray-traced shadow overrides. Recovery uses Series X instead.
 - **Use more VRAM for textures** requests full mips, increases texture cache capacity and allows up to 40 texture upgrades per frame. It temporarily ignores custom card, streaming and cache limits. Windows memory pressure controls stay active. Leave this off if you experience stutter or memory pressure.
@@ -119,7 +131,7 @@ Changes take effect on the next launch. Each style preserves your output size, u
 | GIVE THE BEST | Adaptive command batches, earlier texture preparation and a smaller extra VRAM reserve. |
 | ULTRA | Higher surface and tree detail within the chosen profile. Pro adds higher volumetric lighting and more high-detail vehicles. |
 
-**Home → Reflections** offers Game, Enhanced and RAW. Game follows the scene profile. Enhanced doubles the screen-space samples and water reflection dimensions for the chosen scene. RAW applies the same increase and skips spatial filtering.
+**Home → Reflections** offers Game, Enhanced and RAW. Game follows the scene profile. Enhanced doubles the screen-space samples and water reflection dimensions for the chosen scene. Both Enhanced and RAW use a dedicated material response, finer lighting probes and motion-sensitive reflection history. RAW sharpens glossy surfaces more aggressively. It can show shimmer during motion. Both keep spatial filtering and can reduce render FPS. Relaunch after changing reflection modes.
 
 ### Frame generation
 

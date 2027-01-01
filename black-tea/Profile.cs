@@ -79,7 +79,8 @@ static class Profile
         foreach(var def in Catalog)
             if(def.Key!="resolution" && p.Overrides.TryGetValue(def.Key,out string? v) && (v=="default" || def.Values.Contains(v)))
                 m[def.Key]=v;
-        if(p.ReducedRt)m["ray_reconstruction"]="off";
+        if(p.AnrEnabled)m["upscaler"]=p.EffectiveUpscaler;
+        if(p.ReducedRt || p.AnrEnabled)m["ray_reconstruction"]="off";
         return m;
     }
 
@@ -87,6 +88,11 @@ static class Profile
     // from an unchanged value, or replace a pending launcher edit.
     public static Preferences WithValue(Preferences p,string key,string v)
     {
+        if(key=="upscaler") {
+            if(v is "anr-sr" or "anr-rr")return p.SetOption("anr",v[4..]);
+            // An explicit switch in either UI also releases the Home override.
+            p=p.SetOption("anr","");
+        }
         var d=new Dictionary<string,string>(p.Overrides);
         d.Remove(key);
         if(v!="preset") d[key]=v;
@@ -177,7 +183,7 @@ partial record Preferences
     public string SavePath=>Path.Combine(DataAt(Home),Saves.Title,"saves");
     public string ActualUpscaler=>Overrides.GetValueOrDefault("upscaler","dlss");
     public string Generator=>Overrides.GetValueOrDefault("frame_generator","dlss");
-    public string UpscaleLabel=>ActualUpscaler=="dlss" && Overrides.GetValueOrDefault("upscaler_mode")=="native"?"DLAA Native":ActualUpscaler switch {"off"=>"Game TAAU","default"=>"Auto",_=>(ActualUpscaler=="xess"?"XeSS":ActualUpscaler.ToUpperInvariant())+" "+Overrides.GetValueOrDefault("upscaler_mode",DlssMode)};
+    public string UpscaleLabel=>AnrEnabled?AnrLabel+" "+Overrides.GetValueOrDefault("upscaler_mode",DlssMode):ActualUpscaler=="dlss" && Overrides.GetValueOrDefault("upscaler_mode")=="native"?"DLAA Native":ActualUpscaler switch {"off"=>"Game TAAU","default"=>"Auto",_=>(ActualUpscaler=="xess"?"XeSS":ActualUpscaler.ToUpperInvariant())+" "+Overrides.GetValueOrDefault("upscaler_mode",DlssMode)};
     public Preferences Reset(params string[] fields)=>this with { Overrides=Overrides.Where(k=>!fields.Contains(k.Key)).ToDictionary() };
     public Preferences Recovery()
     {

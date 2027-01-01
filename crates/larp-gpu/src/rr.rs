@@ -75,6 +75,7 @@ pub fn asked() -> bool {
     if crate::rt::off() {
         return false;
     }
+    if crate::dlss::anr_active(){return crate::dlss::anr_rr()}
     match ASKED_OVERRIDE.load(Relaxed) {
         1 => false,
         2 => true,
@@ -86,12 +87,15 @@ pub fn asked() -> bool {
 }
 
 pub(crate) fn ready() -> bool {
-    asked() && crate::dlss::rr_available() && !GIVEN_UP.load(Relaxed)
+    asked() && (crate::dlss::anr_rr() || crate::dlss::rr_available()) && !GIVEN_UP.load(Relaxed)
 }
 
 pub fn status() -> String {
     if crate::rt::off() {
         return "Disabled for this launch. Enable scene ray tracing and restart.".to_owned();
+    }
+    if crate::dlss::anr_active(){
+        return if crate::dlss::anr_rr(){format!("ANR RR (Beta) · {} frames",USED.load(Relaxed))}else{"ANR SR (Beta)".into()}
     }
     if !crate::dlss::rr_available() {
         return "Unavailable (NGX SuperSamplingDenoising missing; check bin/dlss/nvngx_dlssd.dll).".to_owned();
@@ -470,7 +474,7 @@ fn fallback(why: &str) -> Option<Guides> {
         tracing::warn!(
             used = USED.load(Relaxed),
             fell_back = FELL_BACK.load(Relaxed),
-            "Ray Reconstruction: {why}; DLSS SR upscales this frame"
+            "Ray Reconstruction: {why}; SR upscales this frame"
         );
         why.clone_into(&mut last);
     }

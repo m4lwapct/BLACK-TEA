@@ -875,6 +875,17 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
     float  specR = select(lobe0 == 1u, rSss, select(lobe0 == 2u, rCoat, select(lobe0 == 3u, rWet, rMainOrCar)));
 
     float specRough0 = saturate(roughBias + specR);
+#if BLACK_TEA_REFLECTIONS
+    // Only tighten the specular lobe. Preserve cloth, skin, matte surfaces
+    // and already mirror-like materials, including their RT cutoffs.
+    bool coated = (lobe0 == 2u) | (lobe0 == 3u) | waterMaskBit | (gbufType == 6u);
+    float gloss = smoothstep(0.055f, 0.17f, specRough0) *
+        (1.0f - smoothstep(0.35f, 0.68f, specRough0));
+    float polish = BLACK_TEA_REFLECTIONS == 2 ? select(coated, 0.48f, 0.34f)
+                                             : select(coated, 0.29f, 0.17f);
+    if ((lobe0 != 1u) & ((flags2 & 128u) == 0u))
+        specRough0 *= 1.0f - gloss * polish;
+#endif
     float specRoughAdj = select((lobe0 == 3u) & (wetRaw_out < 0.5f),
         saturate(0.909090877f * (specRough0 + 0.100000001f)),
         specRough0);

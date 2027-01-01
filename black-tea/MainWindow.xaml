@@ -110,6 +110,7 @@
       <Setter Property="BorderBrush" Value="#4CFF878A"/><Setter Property="BorderThickness" Value="1"/>
       <Setter Property="Padding" Value="20,16"/>
     </Style>
+    <SolidColorBrush x:Key="CheckAccent" Color="#FF878A"/>
     <Style TargetType="CheckBox">
       <Setter Property="Foreground" Value="#FCF6F9"/><Setter Property="Cursor" Value="Hand"/>
       <Setter Property="VerticalContentAlignment" Value="Center"/>
@@ -123,8 +124,8 @@
           </StackPanel>
           <ControlTemplate.Triggers>
             <Trigger Property="IsChecked" Value="True">
-              <Setter TargetName="Toggle" Property="Background" Value="#FF878A"/>
-              <Setter TargetName="Toggle" Property="BorderBrush" Value="#FF878A"/>
+              <Setter TargetName="Toggle" Property="Background" Value="{DynamicResource CheckAccent}"/>
+              <Setter TargetName="Toggle" Property="BorderBrush" Value="{DynamicResource CheckAccent}"/>
               <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
             </Trigger>
             <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Toggle" Property="BorderBrush" Value="#A72939"/></Trigger>
@@ -198,6 +199,14 @@
         </Style>
       </Setter.Value></Setter>
     </Style>
+    <Style x:Key="ProviderPicker" TargetType="ComboBox" BasedOn="{StaticResource Picker}">
+      <Setter Property="FontSize" Value="13"/>
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding SelectedItem.Key, RelativeSource={RelativeSource Self}}" Value="anr-sr"><Setter Property="Foreground" Value="#65E3C0"/></DataTrigger>
+        <DataTrigger Binding="{Binding SelectedItem.Key, RelativeSource={RelativeSource Self}}" Value="anr-rr"><Setter Property="Foreground" Value="#65E3C0"/></DataTrigger>
+        <DataTrigger Binding="{Binding SelectedItem.Key, RelativeSource={RelativeSource Self}}" Value="anr"><Setter Property="Foreground" Value="#65E3C0"/></DataTrigger>
+      </Style.Triggers>
+    </Style>
     <Style TargetType="TextBox">
       <Setter Property="Background" Value="#0B0A0C"/><Setter Property="Foreground" Value="#FCF6F9"/>
       <Setter Property="CaretBrush" Value="#FF878A"/><Setter Property="BorderBrush" Value="#A72939"/>
@@ -265,6 +274,45 @@
         </ControlTemplate>
       </Setter.Value></Setter>
     </Style>
+    <Style x:Key="AnrTile" TargetType="RadioButton">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Foreground" Value="#E0EEEE"/>
+      <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="Tile" Background="#182122" CornerRadius="9" BorderBrush="#354844" BorderThickness="1">
+              <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Tile" Property="Background" Value="#253C39"/>
+                <Setter TargetName="Tile" Property="BorderBrush" Value="#66C1AB"/>
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Tile" Property="Background" Value="#15463F"/>
+                <Setter TargetName="Tile" Property="BorderBrush" Value="#5DE6C4"/>
+                <Setter Property="Foreground" Value="White"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Tile" Property="BorderBrush" Value="White"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".46"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="BetaBadge" TargetType="TextBlock">
+      <Setter Property="Text" Value="BETA"/>
+      <Setter Property="FontSize" Value="10"/>
+      <Setter Property="FontWeight" Value="Bold"/>
+      <Setter Property="Foreground" Value="#8BF4D6"/>
+      <Setter Property="Margin" Value="7,1,0,0"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
     <Style x:Key="LabelHome" TargetType="TextBlock">
       <Setter Property="FontWeight" Value="Bold"/><Setter Property="FontSize" Value="14"/>
       <Setter Property="Foreground" Value="#F7F4F5"/>
@@ -307,7 +355,7 @@
             </Button>
             <Button x:Name="HudLink" Content="F9   Frame display" Click="Hud_Click" Foreground="#FF878A" Background="#2D272A" FontSize="13" Padding="5,6" ToolTip="Set startup view, position and size"/>
             <TextBlock Text="F10   Live settings" HorizontalAlignment="Center" Foreground="#CBC5C8" FontSize="12" Margin="0,7,0,10"/>
-            <TextBlock Text="VERSION    0.8.7" HorizontalAlignment="Center" Foreground="#FF959A" FontSize="11" FontWeight="SemiBold"/>
+            <TextBlock Text="{Binding Source={x:Static tea:MainWindow.LauncherVersion}, StringFormat=VERSION    {0}}" HorizontalAlignment="Center" Foreground="#FF959A" FontSize="11" FontWeight="SemiBold"/>
           </StackPanel>
         </Grid>
       </Border>
@@ -429,15 +477,11 @@
                 <TextBlock Text="OUTPUT RESOLUTION" FontSize="11" FontWeight="SemiBold" Foreground="#B9B3B6" Margin="154,0,0,0"/>
               </Grid>
               <Grid>
-                <TextBlock x:Name="OutputLabel" Text="Resolution" Style="{StaticResource Hint}"/>
-                <ComboBox x:Name="QuickScaling" Style="{StaticResource Picker}" HorizontalAlignment="Left"
-                          Width="141" Height="33" Visibility="Collapsed" ToolTip="Super resolution" AutomationProperties.Name="Super resolution"
+
+                <ComboBox x:Name="QuickScaling" Style="{StaticResource ProviderPicker}" HorizontalAlignment="Left"
+                          Width="141" Height="33" AutomationProperties.Name="Upscaler"
                           SelectionChanged="QuickOption_Changed"/>
                 <UniformGrid x:Name="Sizes" Width="292" Columns="3" HorizontalAlignment="Right"/>
-              </Grid>
-              <Grid x:Name="RadeonRow" Margin="0,5,0,0" Visibility="Collapsed">
-                <TextBlock Text="Upscaling" Style="{StaticResource Hint}"/>
-                <UniformGrid x:Name="RadeonChoices" Width="292" Columns="3" HorizontalAlignment="Right"/>
               </Grid>
               <Grid x:Name="QualityRow" Margin="0,8,0,0">
                 <TextBlock Text="Upscaling quality" Style="{StaticResource Hint}"/>
@@ -445,18 +489,14 @@
                           Width="292" Height="33" AutomationProperties.Name="Upscaling quality"
                           SelectionChanged="Quality_Changed"/>
               </Grid>
-              <Grid x:Name="GeneratorRow" Margin="0,6,0,6" Visibility="Collapsed">
-                <TextBlock Text="Frame generator" Style="{StaticResource Hint}"/>
-                <UniformGrid x:Name="RadeonGenerator" Width="292" HorizontalAlignment="Right"/>
-              </Grid>
               <Grid x:Name="GenerationHeaders" Margin="0,8,0,3">
                 <TextBlock Text="FRAME GENERATOR" FontSize="11" FontWeight="SemiBold" Foreground="#B9B3B6"/>
                 <TextBlock Text="MULTIPLIER" FontSize="11" FontWeight="SemiBold" Foreground="#B9B3B6" Margin="154,0,0,0"/>
               </Grid>
               <Grid>
-                <TextBlock x:Name="GenerationLabel" Text="Multiplier" Style="{StaticResource Hint}"/>
-                <ComboBox x:Name="QuickGeneration" Style="{StaticResource Picker}" HorizontalAlignment="Left"
-                          Width="141" Height="33" Visibility="Collapsed" ToolTip="Frame generation" AutomationProperties.Name="Frame generation"
+
+                <ComboBox x:Name="QuickGeneration" Style="{StaticResource ProviderPicker}" HorizontalAlignment="Left"
+                          Width="141" Height="33" AutomationProperties.Name="Frame generator"
                           SelectionChanged="QuickOption_Changed"/>
                 <UniformGrid x:Name="Frames" Width="292" HorizontalAlignment="Right"/>
               </Grid>
@@ -790,37 +830,48 @@
       </Viewbox>
       <Grid x:Name="Landing">
         <Canvas ClipToBounds="True" IsHitTestVisible="False">
-          <Image Source="RedTea.png" Width="1390" Height="528" Canvas.Left="235" Canvas.Top="102" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality">
-            <Image.OpacityMask>
+          <tea:TeaPortrait x:Name="HomePortrait" Width="804" Height="572" Canvas.Left="370" Canvas.Top="58">
+            <tea:TeaPortrait.OpacityMask>
               <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                <GradientStop Color="Transparent" Offset=".161"/>
-                <GradientStop Color="White" Offset=".263"/>
+                <GradientStop Color="Transparent" Offset=".068"/>
+                <GradientStop Color="White" Offset=".29"/>
               </LinearGradientBrush>
-            </Image.OpacityMask>
-          </Image>
-          <Rectangle Width="1136" Height="60" Canvas.Top="101">
-            <Rectangle.Fill>
-              <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                <GradientStop Color="#0B0A0C"/><GradientStop Color="#000B0A0C" Offset="1"/>
-              </LinearGradientBrush>
-            </Rectangle.Fill>
-          </Rectangle>
+            </tea:TeaPortrait.OpacityMask>
+          </tea:TeaPortrait>
         </Canvas>
-        <StackPanel Width="435" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="44,94,0,0">
+        <StackPanel Width="435" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="44,68,0,0">
           <TextBlock FontFamily="Segoe UI Black" FontSize="70" Foreground="White" Margin="6,0,0,0">
             <TextBlock.RenderTransform><SkewTransform AngleX="-9" CenterY="48"/></TextBlock.RenderTransform>
             <Run Text="BLACK"/><Run Text="-TEA" Foreground="#FF3540"/>
           </TextBlock>
-          <StackPanel Orientation="Horizontal" Margin="2,0,0,30">
+          <StackPanel Orientation="Horizontal" Margin="2,0,0,21">
             <Ellipse Width="8" Height="8" Fill="#FF3947" Margin="0,2,10,0"/>
             <TextBlock Text="{Binding Text,ElementName=Headline}" FontSize="16" Foreground="#D0CBCD" TextTrimming="CharacterEllipsis" MaxWidth="410"/>
           </StackPanel>
           <TextBlock Text="PLAY STYLE" Style="{StaticResource LabelHome}"/>
           <UniformGrid x:Name="HomeStyles" Rows="1" Columns="3" Height="76" Margin="0,10,-9,0"/>
-          <TextBlock Text="CONSOLE PROFILE" Style="{StaticResource LabelHome}" Margin="0,28,0,0"/>
-          <UniformGrid x:Name="HomeProfiles" Rows="1" Columns="4" Height="52" Margin="0,10,-9,0"/>
-          <TextBlock Text="REFLECTIONS" Style="{StaticResource LabelHome}" Margin="0,28,0,0"/>
-          <UniformGrid x:Name="HomeReflections" Rows="1" Columns="3" Height="52" Margin="0,10,-9,0"/>
+          <TextBlock Text="CONSOLE PROFILE" Style="{StaticResource LabelHome}" Margin="0,21,0,0"/>
+          <UniformGrid x:Name="HomeProfiles" Rows="1" Columns="4" Height="47" Margin="0,10,-9,0"/>
+          <TextBlock Text="REFLECTIONS" Style="{StaticResource LabelHome}" Margin="0,21,0,0"/>
+          <UniformGrid x:Name="HomeReflections" Rows="1" Columns="3" Height="47" Margin="0,10,-9,0"/>
+          <Grid Margin="0,19,0,0" Height="24">
+            <TextBlock Text="ANR   /   APEX NEURAL RENDERING" Style="{StaticResource LabelHome}" VerticalAlignment="Center" Foreground="#65E3C0"/>
+            <CheckBox x:Name="AnrFgPick" Content="2× FG" HorizontalAlignment="Right" VerticalAlignment="Center"
+                      Click="Anr_Click" ToolTipService.ShowOnDisabled="True" Foreground="#87ECCE"
+                      ToolTip="Enable ANR SR or RR first. ANR 2× replaces the selected generator.&#x0a;Apex reports lower VRAM use than DLSS FG at 4K on RTX 5090. Results vary by GPU.">
+              <CheckBox.Resources><SolidColorBrush x:Key="CheckAccent" Color="#65E3C0"/></CheckBox.Resources>
+            </CheckBox>
+          </Grid>
+          <Grid Height="45" Margin="0,7,0,0">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="59"/><ColumnDefinition Width="179"/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <RadioButton x:Name="AnrOff" Style="{StaticResource AnrTile}" Click="Anr_Click" GroupName="Anr" Content="Off" Margin="0,0,7,0"/>
+            <RadioButton x:Name="AnrSr" Grid.Column="1" Style="{StaticResource AnrTile}" Click="Anr_Click" GroupName="Anr" Tag="sr" Margin="0,0,7,0" AutomationProperties.Name="ANR Super Resolution Beta">
+              <StackPanel Orientation="Horizontal"><TextBlock Text="Super Resolution"/><TextBlock Style="{StaticResource BetaBadge}"/></StackPanel>
+            </RadioButton>
+            <RadioButton x:Name="AnrRr" Grid.Column="2" Style="{StaticResource AnrTile}" Click="Anr_Click" GroupName="Anr" Tag="rr" AutomationProperties.Name="ANR Ray Reconstruction Beta">
+              <StackPanel Orientation="Horizontal"><TextBlock Text="Ray Reconstruction"/><TextBlock Style="{StaticResource BetaBadge}"/></StackPanel>
+            </RadioButton>
+          </Grid>
         </StackPanel>
         <Border Height="112" VerticalAlignment="Bottom" Background="#141316" BorderThickness="0,1,0,0" BorderBrush="#403338" Padding="44,0">
           <Grid VerticalAlignment="Center">
@@ -869,7 +920,7 @@
           <Button Style="{StaticResource Bubble}" VerticalAlignment="Center" Click="Home_Click" ToolTip="BLACK-TEA home  ·  Esc">
             <StackPanel Orientation="Horizontal">
               <Path Stroke="#FF424C" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Data="M7 5 C4 1 11 2 8 -2 M13 5 C10 1 17 2 14 -2 M1 9 H20 Q16 14 18 19 Q19 24 10 24 Q2 24 3 19 Q5 14 1 9 M0 27 Q10 30 22 27" Margin="1,0,11,0"/>
-              <TextBlock Text="0.8.7" Foreground="#C3BCBF" VerticalAlignment="Center"/>
+              <TextBlock Text="{x:Static tea:MainWindow.LauncherVersion}" Foreground="#C3BCBF" VerticalAlignment="Center"/>
             </StackPanel>
           </Button>
           <Border Width="1" Height="20" Background="#474047" Margin="10,0,18,0"/>

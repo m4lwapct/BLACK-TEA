@@ -2,7 +2,7 @@ resolution	Picture	Restart	Resolution	3840x2400|3840x2160|3440x1440|2560x1600|25
 display_mode	Picture	Live	Window mode	borderless|windowed	Borderless: fills the whole monitor with Direct Flip and instant Alt+Tab (default). Windowed: standard movable window with a frame. Alt+Enter toggles while playing.
 hdr	Picture	Restart	HDR10	off|on	HDR10 output (BT.2020 PQ). Requires Windows HDR turned on for your display; falls back cleanly to SDR otherwise.
 frame_rate	Picture	Live	Frame-rate cap	20|30|40|60	Frames a second the title aims for: the frame interval it asks for and the least step of its game clock.
-upscaler	Picture	Reset	Upscaler	off|dlss|fsr|xess	Game Default (TAAU) uses the game's upscaler. At 1920x1080 it renders at 1280x720. Select DLSS, FSR or XeSS to change the render scale.
+upscaler	Picture	Reset	Upscaler	off|dlss|fsr|xess|anr-sr|anr-rr	Game Default uses TAAU. Choose DLSS, FSR, XeSS, ANR SR or ANR RR. Both ANR modes are in beta. ANR RR includes upscaling.
 upscaler_mode	Picture	Reset	Upscaler mode	native|ultra quality|quality|balanced|performance|ultra performance	Native uses DLAA with DLSS. Series S supports up to 2560x1440 (experimental). At 1920x1080, Quality renders at 1280x720.
 upscaler_sharpening	Picture	Live	Upscaler sharpening	off|0.1|0.2|0.3|0.4|0.5|0.6|0.7|0.8|0.9|1	Sharpening strength for the upscaled picture (off to 1.0): runs AMD RCAS or CAS under DLSS, FSR's own RCAS under FSR, none with the title's own upscaler.
 upscaler_sharpener	Picture	Live	DLSS sharpener	rcas|cas	Sharpening filter used with DLSS: AMD RCAS (anti-ringing + denoise, default) or AMD CAS (contrast-adaptive micro-contrast). Switches live.

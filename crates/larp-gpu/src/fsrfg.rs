@@ -256,6 +256,7 @@ fn dims(texture: &ID3D12Resource) -> [u32; 2] {
 
 /// A frame generation context of the runtime's.
 pub(crate) struct Context {
+    anr: Option<crate::dlss::anr::Generator>,
     handle: ffx::Context,
     /// The pictures' size and the largest inputs it was made for.
     size: [u32; 2],
@@ -275,6 +276,7 @@ unsafe impl Sync for Context {}
 
 impl Drop for Context {
     fn drop(&mut self) {
+        if self.anr.is_some(){return;}
         let Some(api) = ffx::api() else { return };
         // Every list of ours that named the context has run (as for NGX's
         // feature, `crate::dlssfg`). The SDK's shutdown configures the
@@ -323,6 +325,11 @@ impl Context {
     /// A context for pictures of `size` and `format`, from inputs of
     /// `render` at most, with creation `flags` ([`flags`]).
     pub(crate) fn make(size: [u32; 2], format: DXGI_FORMAT, render: [u32; 2], flags: u32) -> Result<Context, String> {
+        if crate::dlss::anr::wants_fg(){
+            let anr=crate::dlss::anr::Generator::make(size,format.0 as u32,render,flags)?;
+            return Ok(Context{anr:Some(anr),handle:std::ptr::null_mut(),size,max_render:render,
+                next:AtomicU64::new(0),provider:"ANR 0.2.1".into(),memory:0});
+        }
         let api = ffx::api().ok_or("no FidelityFX runtime")?;
         if ffx::device_removed() {
             return Err("the host device is removed".to_owned());
@@ -352,13 +359,12 @@ impl Context {
         let mut query = MemoryQuery { header: Header::new(ffx::QUERY_FRAMEGENERATION_GPU_MEMORY_USAGE), usage: &mut usage };
         // SAFETY: a context the runtime made; it writes the usage.
         let memory = if unsafe { (api.query)(&mut handle, &mut query.header) } == OK { usage.total } else { 0 };
-        Ok(Context { handle, size, max_render: render, next: AtomicU64::new(0), provider, memory })
+        Ok(Context { anr:None,handle, size, max_render: render, next: AtomicU64::new(0), provider, memory })
     }
 
     /// Records the generation of the frame before `f`'s picture on `list`;
     /// Err: the call that failed and its code.
-    pub(crate) fn generate(&self, list: &ID3D12GraphicsCommandList, f: &Frame) -> Result<(), String> {
-        let api = ffx::api().ok_or("no FidelityFX runtime")?;
+    pub(crate) fn generate(&self, list: &ID3D12GraphicsCommandList, f: &Frame) -> Result<bool, String> {
         if ffx::device_removed() {
             return Err("the host device is removed".to_owned());
         }
@@ -376,6 +382,10 @@ impl Context {
             return Err(format!("the frame is not given to the context: {why}"));
         }
         let frame = self.next.fetch_add(1, Relaxed);
+        if let Some(anr)=&self.anr{
+            return anr.generate(list.as_raw(),f,frame+1);
+        }
+        let api = ffx::api().ok_or("no FidelityFX runtime")?;
         let rect = [0, 0, f.size[0] as i32, f.size[1] as i32];
         let mut handle = self.handle;
         let configure = Configure {
@@ -446,7 +456,7 @@ impl Context {
         if result != OK {
             return Err(format!("the generation returned FidelityFX {result}"));
         }
-        Ok(())
+        Ok(true)
     }
 }
 

@@ -79,7 +79,7 @@ impl Opt {
                 When::Start("no hook of the condition of the settings manager's update")
             }
             When::Reset if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale) && !larp_gpu::dlss::live() => {
-                When::Start("none of DLSS, FSR and XeSS is there, or no hook of the title's frame reset")
+                When::Start("no available upscaler or frame reset hook")
             }
             w => w,
         }
@@ -92,6 +92,11 @@ impl Opt {
             Some(i) if matches!(self.def.target, Target::Upscaler) && self.def.choices[i].text == "off" => {
                 "Game Default (TAAU)".to_owned()
             }
+            Some(i) if self.def.target == Target::Upscaler => match self.def.choices[i].text {
+                "anr-sr" => "ANR SR (Beta)".to_owned(),
+                "anr-rr" => "ANR RR (Beta)".to_owned(),
+                other => other.to_owned(),
+            },
             Some(i) => self.def.choices[i].text.to_owned(),
             None if let Some(ours) = self.def.target.layer_default() => format!("default ({ours})"),
             None => match self.title {
@@ -291,7 +296,14 @@ fn env(s: &Setting) -> Option<(String, f64)> {
     }
     let var = s.env?;
     let text = std::env::var(var).ok()?;
-    parse_env_value(s, var, text)
+    let mut value = parse_env_value(s, var, text)?;
+    // The ANR presenter shares the FSR 2x slot but supplies its own frames.
+    if s.target == Target::FrameGenerator && value.1 == 2.0
+        && std::env::var("BLACK_TEA_ANR_FG").as_deref() == Ok("1")
+    {
+        value.0 = "ANR FG".into();
+    }
+    Some(value)
 }
 
 fn parse_env_value(s: &Setting, var: &str, text: String) -> Option<(String, f64)> {

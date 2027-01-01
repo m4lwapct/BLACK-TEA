@@ -400,13 +400,14 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                 float3 pN   = decode_norm8x3(pRaw.z);
 
                 float2 dGrid = mad(gridSizeF, pUV, -gridPos);
-                float wSpatial = exp2(-2.88539004f * dot(dGrid, dGrid));
+                float spatialLog = -2.88539004f * dot(dGrid, dGrid);
                 float ndot     = max(0.0f, dot(pN, N));
                 float pPlaneD  = abs(dot(pPos, N) + negPlaneD) * invLinearZ;
-                float wPlane   = exp2(-500000.0f * (pPlaneD * pPlaneD));
+                // Combine both Gaussian weights before evaluating exp2 for each candidate.
+                float kernel = exp2(mad(-500000.0f, pPlaneD * pPlaneD, spatialLog));
                 float absDz    = abs(pZ - linearZ);
                 float wDepth   = saturate(mad(-1.33333337f, absDz * invSafeZ, 1.0f));
-                float w        = ((ndot * ndot) * wSpatial) * wPlane * wDepth;
+                float w        = (ndot * ndot) * kernel * wDepth;
 
                 float fbScore = max(0.5f, ndot) / (absDz + 1.0f);
                 if (fbScore > bestFallbackScore)
@@ -681,33 +682,44 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
             poly = mad(poly, t, 0.636226535f);
             float phi = select(ax < ay, mad(-poly, t, 0.999995947f), mad(poly, t, 4.06758545e-06f));
 
-            float r  = sqrt(1.0f - abs(lz));
+            float r  = sqrt(saturate(1.0f - abs(lz)));
             float v  = r * phi;
             float u  = mad(r, -phi, r);
             float eu = asfloat(asuint(select(lz < 0.0f, 1.0f - v, u)) ^ (asuint(lx) & 0x80000000u));
             float ev = asfloat(asuint(select(lz < 0.0f, 1.0f - u, v)) ^ (asuint(ly) & 0x80000000u));
             float2 octUV = mad(float2(eu + ev, eu - ev), 0.5f, 0.5f);
 
-            float mipF    = min(2.0f, log2(mad(8.0f, max(0.0f, mad(mipScale, rSq, -0.125f)), 1.0f)));
-            float mip0    = min(3.0f, floor(mipF));
-            float mip1    = min(3.0f, mip0 + 1.0f);
-            float mipFrac = frac(mipF);
-
-            float res0 = (float)(8u >> ((uint)mip0 & 31u));
-            float2 uv0 = mad(8.0f * clamp(octUV * res0, 0.5f, res0 - 0.5f), 1.0f / res0, tileXY) * invAtlasSize;
-            float3 s0rgb = probeAtlasTex.SampleLevel(s0, uv0, mip0).xyz;
-
-            float res1 = (float)(8u >> ((uint)mip1 & 31u));
-            float2 uv1 = mad(8.0f * clamp(octUV * res1, 0.5f, res1 - 0.5f), 1.0f / res1, tileXY) * invAtlasSize;
-            float3 s1rgb = probeAtlasTex.SampleLevel(s0, uv1, mip1).xyz;
-
-            float3 specRGB = lerp(s0rgb, s1rgb, mipFrac);
+            // The old expression reduces to log2(max(1, 8 * scale * rSq)).
+            float mipInput = 8.0f * mipScale * rSq;
+#if BLACK_TEA_REFLECTIONS
+            float glossy = 1.0f - smoothstep(0.10f, 0.42f, rSq);
+            mipInput *= lerp(1.0f, BLACK_TEA_REFLECTIONS == 2 ? 0.60f : 0.79f, glossy);
+#endif
+            float mipF = log2(clamp(mipInput, 1.0f, 4.0f));
+            float mip0 = floor(mipF);
+            float mipFrac = mipF - mip0;
+            // Each tile is eight texels at level zero. Clamp both footprints
+            // independently to prevent light leaking from adjacent probes.
+            float border = (float)(1u << (uint)mip0) * 0.0625f;
+            float2 uv0 = mad(8.0f, clamp(octUV, border, 1.0f - border), tileXY) * invAtlasSize;
+            float3 specRGB = probeAtlasTex.SampleLevel(s0, uv0, mip0).xyz;
+            [branch] if (mipFrac > 0.0f)
+            {
+                border *= 2.0f;
+                float2 uv1 = mad(8.0f, clamp(octUV, border, 1.0f - border), tileXY) * invAtlasSize;
+                float3 nextRGB = probeAtlasTex.SampleLevel(s0, uv1, mip0 + 1.0f).xyz;
+                specRGB = lerp(specRGB, nextRGB, mipFrac);
+            }
+#if BLACK_TEA_REFLECTIONS
+            float grazing = 1.0f - saturate(abs(dot(viewDir, surfN)));
+            float boost = BLACK_TEA_REFLECTIONS == 2 ? 0.27f : 0.13f;
+            specRGB *= 1.0f + boost * glossy * mad(0.65f, grazing, 0.35f);
+#endif
             if (sp == 0u)
             {
                 float x     = min(10.0f, 0.0199999996f * linearZ);
-                float exP   = exp2(1.44269502f * x);
-                float exN   = exp2(-1.44269502f * x);
-                float th    = saturate((exP - exN) / (exP + exN));
+                float e = exp2(-2.88539004f * x);
+                float th = saturate((1.0f - e) / (1.0f + e));
                 float aoExp = max(cbMain224.z, cbMain224.w * (th * th));
                 float aoScale = exp2(log2(saturate(bentDotN)) * aoExp);
                 outSpec1Tex[pix] = float4(specRGB * aoScale, 0.0f);

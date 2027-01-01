@@ -1181,6 +1181,29 @@ fn load(path: &Path) -> Result<(ReplacementKey, File), String> {
     load_file(path, path.parent().and_then(Path::parent).is_some_and(bundled_dir))
 }
 
+// Resolve the profile before DXIL validation and cache fingerprinting.
+// An explicit third-party shader pack always retains its own programs.
+#[cfg(target_os = "windows")]
+fn reflection_shader(name: &str) -> Option<&'static [u8]> {
+    macro_rules! variant {
+        ($hash:literal) => {{
+            match std::env::var("BLACK_TEA_REFLECTIONS").as_deref() {
+                Ok("raw") => include_bytes!(concat!(env!("OUT_DIR"), "/", $hash, "-2.dxil")).as_slice(),
+                Ok("enhanced") => include_bytes!(concat!(env!("OUT_DIR"), "/", $hash, "-1.dxil")).as_slice(),
+                _ => include_bytes!(concat!(env!("OUT_DIR"), "/", $hash, "-0.dxil")).as_slice(),
+            }
+        }};
+    }
+    let bytes = match name {
+        "2dc364df5d3278b8.compute.dxil" => variant!("2dc364df5d3278b8"),
+        "940c2635dc1312f4.compute.dxil" => variant!("940c2635dc1312f4"),
+        "34fb51b8a0312e82.compute.dxil" => variant!("34fb51b8a0312e82"),
+        "f0c91b4d2578f5bf.compute.dxil" => variant!("f0c91b4d2578f5bf"),
+        _ => return None,
+    };
+    (!bytes.is_empty()).then_some(bytes)
+}
+
 fn load_file(path: &Path, bundled: bool) -> Result<(ReplacementKey, File), String> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let Some((hash, stage, kind)) = key(name, ".dxil") else {
@@ -1188,7 +1211,14 @@ fn load_file(path: &Path, bundled: bool) -> Result<(ReplacementKey, File), Strin
             "not named <16 lower-case hex digits>.<vertex|pixel|compute|mesh>.dxil (or .views, a declaration)".to_owned()
         );
     };
-    let mut bytes = std::fs::read(path).map_err(|e| format!("unreadable: {e}"))?;
+    #[cfg(target_os = "windows")]
+    let variant = if bundled { reflection_shader(name) } else { None };
+    #[cfg(not(target_os = "windows"))]
+    let variant: Option<&[u8]> = None;
+    let mut bytes = match variant {
+        Some(shader) => shader.to_vec(),
+        None => std::fs::read(path).map_err(|e| format!("unreadable: {e}"))?,
+    };
     let c = Container::parse(&bytes).map_err(|e| format!("its container does not parse ({e})"))?;
     if c.size != bytes.len() {
         return Err(format!("{} bytes, its container {}", bytes.len(), c.size));

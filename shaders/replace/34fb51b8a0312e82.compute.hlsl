@@ -151,6 +151,25 @@ float3 weighted_gather_rgb(float4 w, float4 gR, float4 gG, float4 gB)
         dot(select(pos, gB, 0.0f), w));
 }
 
+// Reject old highlights when the reprojected reflection no longer
+// agrees with the current one. Use a floor for dark, noisy samples.
+float reflection_history(float3 cur, float3 prev, float weight)
+{
+#if BLACK_TEA_REFLECTIONS
+    float3 d = abs(cur - prev);
+    float3 peak = max(cur, prev);
+    float delta = max(d.x, max(d.y, d.z)) / (0.06f + max(peak.x, max(peak.y, peak.z)));
+    float change = smoothstep(0.14f, 0.64f, delta);
+#if BLACK_TEA_REFLECTIONS == 2
+    return min(weight, 0.68f) * (1.0f - 0.90f * change);
+#else
+    return weight * (1.0f - 0.58f * change);
+#endif
+#else
+    return weight;
+#endif
+}
+
 [WaveSize(32)]
 [numthreads(8, 4, 1)]
 void main(uint3 dtid : SV_DispatchThreadID)
@@ -366,14 +385,6 @@ void main(uint3 dtid : SV_DispatchThreadID)
             float4 depthPenalty = mad(-0.5f * saturate(64.0f * relDz), motionFactor, 1.0f);
             float reprojConf = dot(reprojW, depthPenalty) * accNormalConf;
 
-            // Load previous exposure, previous diffuse history, and half-res bilateral AO.
-            prevExp = asfloat(prevExpBuf.Load(srv_bias(2u)));
-
-            float4 gDiffR = prevDiffTex.GatherRed(s1, gatherUV);
-            float4 gDiffG = prevDiffTex.GatherGreen(s1, gatherUV);
-            float4 gDiffB = prevDiffTex.GatherBlue(s1, gatherUV);
-            float3 prevDiff = weighted_gather_rgb(reprojW, gDiffR, gDiffG, gDiffB) * prevExp;
-
             float3 cbMain512 = asfloat(cbMain_d[32].xyz);
             float  useRoughDisocc = asfloat(cbMain_d[13].w); // +208 .w
             float  specHistScale  = asfloat(cbMain_d[30].z); // +480 .z
@@ -381,35 +392,41 @@ void main(uint3 dtid : SV_DispatchThreadID)
             float conf = reprojConf;
             if (((matFlags & 23u) != 3u) & (useRoughDisocc > 0.0f) & !roughBit7 & (matId3 != 5u))
             {
-                float4 gHalfZ = halfDepthAoTex.GatherGreen(s1, uv);
-                float2 halfF = frac(mad(cbMain512.xy, uv, -0.5f));
-                float2 halfOmf = 1.0f - halfF;
-                float invSafeZ2 = 1.0f / max(0.00100000005f, linearZ);
-
-                float4 halfPass = select(abs(gHalfZ - linearZ) * invSafeZ2 < 0.0500000007f, 1.0f, 0.0f);
-                float4 hw = halfPass * float4(
-                    halfF.y * halfOmf.x,
-                    halfF.x * halfF.y,
-                    halfF.x * halfOmf.y,
-                    halfOmf.x * halfOmf.y);
-
-                float halfAo = 1.0f;
-                if (any(hw > 0.0f))
-                {
-                    float4 gHalfAo = halfDepthAoTex.GatherRed(s1, uv);
-                    halfAo = dot(gHalfAo, hw) / (hw.x + hw.y + hw.z + hw.w);
-                }
-
-                float ao1 = saturate(halfAo);
-                float ao2 = ao1 * ao1;
-                float ao4 = ao2 * ao2;
                 float prevRough2 = dot(reprojW, tapRough2);
                 float2 cbMain176 = asfloat(cbMain_d[11].zw); // +176 .zw
                 float invDenom = 1.0f / (cbMain176.x - cbMain176.y);
                 invDenom = select(isinf(invDenom), abs(invDenom), invDenom);
                 float roughRamp = saturate((abs(rough3 - prevRough2) - cbMain176.y) * invDenom);
                 float roughMod = mad(cbMain512.z, rough3 - 1.0f, 1.0f);
-                conf = (reprojConf * ao4) * roughRamp * roughMod;
+                // Zero ramp forces the same one-frame history for all AO
+                // values. A one-frame history also cannot grow in this step.
+                conf = 0.0f;
+                [branch] if ((roughRamp > 0.0f) & (histCount > 1) & (reprojConf > 0.0f))
+                {
+                    float4 gHalfZ = halfDepthAoTex.GatherGreen(s1, uv);
+                    float2 halfF = frac(mad(cbMain512.xy, uv, -0.5f));
+                    float2 halfOmf = 1.0f - halfF;
+                    float invSafeZ2 = 1.0f / max(0.00100000005f, linearZ);
+
+                    float4 halfPass = select(abs(gHalfZ - linearZ) * invSafeZ2 < 0.0500000007f, 1.0f, 0.0f);
+                    float4 hw = halfPass * float4(
+                        halfF.y * halfOmf.x,
+                        halfF.x * halfF.y,
+                        halfF.x * halfOmf.y,
+                        halfOmf.x * halfOmf.y);
+
+                    float halfAo = 1.0f;
+                    if (any(hw > 0.0f))
+                    {
+                        float4 gHalfAo = halfDepthAoTex.GatherRed(s1, uv);
+                        halfAo = dot(gHalfAo, hw) / (hw.x + hw.y + hw.z + hw.w);
+                    }
+
+                    float ao1 = saturate(halfAo);
+                    float ao2 = ao1 * ao1;
+                    float ao4 = ao2 * ao2;
+                    conf = (reprojConf * ao4) * roughRamp * roughMod;
+                }
             }
 
             float2 cbMain400 = asfloat(cbMain_d[25].xy);
@@ -420,11 +437,23 @@ void main(uint3 dtid : SV_DispatchThreadID)
             int clampedHist = min(select(isMat1Or2, maxHistB, maxHistA), effHistCount);
             blendFactor = 1.0f - (1.0f / (float)clampedHist);
 
-            // Perceptually compressed HDR temporal blend for diffuse GI.
-            float3 prevComp = select(prevDiff > 1.0f, sqrt(prevDiff), prevDiff);
-            float3 curComp  = select(curDiff  > 1.0f, sqrt(curDiff),  curDiff);
-            float3 blended  = lerp(curComp, prevComp, blendFactor);
-            diffOut = select(blended > 1.0f, blended * blended, blended);
+            // History can be rejected even with valid depths. Do not read
+            // any RGB history until confidence and the frame cap are known.
+            [branch] if (blendFactor > 0.0f)
+            {
+                prevExp = asfloat(prevExpBuf.Load(srv_bias(2u)));
+
+                float4 gDiffR = prevDiffTex.GatherRed(s1, gatherUV);
+                float4 gDiffG = prevDiffTex.GatherGreen(s1, gatherUV);
+                float4 gDiffB = prevDiffTex.GatherBlue(s1, gatherUV);
+                float3 prevDiff = weighted_gather_rgb(reprojW, gDiffR, gDiffG, gDiffB) * prevExp;
+
+                // Perceptually compressed HDR temporal blend for diffuse GI.
+                float3 prevComp = select(prevDiff > 1.0f, sqrt(prevDiff), prevDiff);
+                float3 curComp  = select(curDiff  > 1.0f, sqrt(curDiff),  curDiff);
+                float3 blended  = lerp(curComp, prevComp, blendFactor);
+                diffOut = select(blended > 1.0f, blended * blended, blended);
+            }
         }
     }
 
@@ -461,43 +490,44 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
     float tonemapScale = 0.0f;
     float viewAlign = 0.0f;
-    if (hasSpec | (hasTrans & (blendFactor > 0.0f)))
+    float confidence = blendFactor * specHistFactor;
+    if ((hasSpec | hasTrans) & (confidence > 0.0f))
     {
-        tonemapScale = asfloat(cbTonemap_d[9].x) * expLutTex.Load(int3(0, 0, 0)).x;
-
-        if (blendFactor > 0.0f)
-        {
-            float3 pr0 = asfloat(cbMain_d[21].xyz);
-            float3 pr1 = asfloat(cbMain_d[22].xyz);
-            float3 pr2 = asfloat(cbMain_d[23].xyz);
-            float2 prevNdc = float2(mad(prevUV.x, 2.0f, -1.0f), mad(prevUV.y, -2.0f, 1.0f));
-            float3 prevRay = float3(
-                mad(pr0.x, prevNdc.x, mad(pr0.y, prevNdc.y, pr0.z)),
-                mad(pr1.x, prevNdc.x, mad(pr1.y, prevNdc.y, pr1.z)),
-                mad(pr2.x, prevNdc.x, mad(pr2.y, prevNdc.y, pr2.z)));
-            float3 prevDir = normalize(prevRay * negMaxPrevDepth);
-            float3 curDir  = normalize(pos);
-            viewAlign = saturate((-dot(curDir, prevDir) - 0.995000005f) * 200.000198f);
-        }
+        float3 pr0 = asfloat(cbMain_d[21].xyz);
+        float3 pr1 = asfloat(cbMain_d[22].xyz);
+        float3 pr2 = asfloat(cbMain_d[23].xyz);
+        float2 prevNdc = float2(mad(prevUV.x, 2.0f, -1.0f), mad(prevUV.y, -2.0f, 1.0f));
+        float3 prevRay = float3(
+            mad(pr0.x, prevNdc.x, mad(pr0.y, prevNdc.y, pr0.z)),
+            mad(pr1.x, prevNdc.x, mad(pr1.y, prevNdc.y, pr1.z)),
+            mad(pr2.x, prevNdc.x, mad(pr2.y, prevNdc.y, pr2.z)));
+        float3 prevDir = normalize(prevRay * negMaxPrevDepth);
+        float3 curDir  = normalize(pos);
+        viewAlign = saturate((-dot(curDir, prevDir) - 0.995000005f) * 200.000198f);
     }
+    // Skip three history gathers per lobe for rejected reprojections.
+    float specWeight = confidence * viewAlign;
+    [branch] if (specWeight > 0.0f)
+        tonemapScale = asfloat(cbTonemap_d[9].x) * expLutTex.Load(int3(0, 0, 0)).x;
 
     // 7. Specular GI temporal accumulation.
     if (hasSpec)
     {
         float3 curSpec = curSpecTex.Load(int3(pix, 0)).xyz * expCur.x;
-        float3 tmSpec  = tonemap_fwd(curSpec, tonemapScale);
 
-        if (blendFactor > 0.0f)
+        [branch] if (specWeight > 0.0f)
         {
+            float3 tmSpec = tonemap_fwd(curSpec, tonemapScale);
             float4 gSpecR = prevSpecTex.GatherRed(s1, gatherUV);
             float4 gSpecG = prevSpecTex.GatherGreen(s1, gatherUV);
             float4 gSpecB = prevSpecTex.GatherBlue(s1, gatherUV);
             float3 prevSpec = weighted_gather_rgb(reprojW, gSpecR, gSpecG, gSpecB) * prevExp;
             float3 tmPrevSpec = tonemap_fwd(prevSpec, tonemapScale);
-            tmSpec = lerp(tmSpec, tmPrevSpec, (blendFactor * specHistFactor) * viewAlign);
+            tmSpec = lerp(tmSpec, tmPrevSpec, reflection_history(tmSpec, tmPrevSpec, specWeight));
+            curSpec = tonemap_inv(tmSpec, tonemapScale);
         }
 
-        float3 specFinal = tonemap_inv(tmSpec, tonemapScale) * expCur.y;
+        float3 specFinal = curSpec * expCur.y;
 
         if (packSpecFlag != 0u)
         {
@@ -520,7 +550,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     {
         float3 transVal = curTransTex.Load(int3(pix, 0)).xyz * expCur.x;
 
-        if (blendFactor > 0.0f)
+        [branch] if (specWeight > 0.0f)
         {
             float4 gTR = prevTransTex.GatherRed(s1, gatherUV);
             float4 gTG = prevTransTex.GatherGreen(s1, gatherUV);
@@ -534,7 +564,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
                 {
                     float3 tmTrans     = tonemap_fwd(transVal, tonemapScale);
                     float3 tmPrevTrans = tonemap_fwd(prevTransRaw * prevExp, tonemapScale);
-                    tmTrans = lerp(tmTrans, tmPrevTrans, (blendFactor * specHistFactor) * viewAlign);
+                    tmTrans = lerp(tmTrans, tmPrevTrans, reflection_history(tmTrans, tmPrevTrans, specWeight));
                     transVal = tonemap_inv(tmTrans, tonemapScale);
                 }
             }
@@ -564,7 +594,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
             saturate((float)((cur16 >> 6u) & 31u) * 0.0322580636f),
             saturate((float)((cur16 >> 11u) & 31u) * 0.0322580636f));
 
-        if ((saturate(prevUV.x) == prevUV.x) & (saturate(prevUV.y) == prevUV.y))
+        if ((blendFactor > 0.0f) & (saturate(prevUV.x) == prevUV.x) & (saturate(prevUV.y) == prevUV.y))
         {
             uint2 prevHalfPix = uint2(round(prevPixF * 0.5f));
             uint prev16 = asuint(prevHalfTex.Load(int3(prevHalfPix, 0)).x);

@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>BLACK-TEA</AssemblyName>
     <RootNamespace>BlackTea</RootNamespace>
-    <Version>0.8.7</Version>
+    <Version>0.8.8</Version>
     <PlatformTarget>x64</PlatformTarget>
     <ApplicationIcon>tea.ico</ApplicationIcon>
     <NuGetAudit>false</NuGetAudit>
@@ -17,5 +17,6 @@
     <EmbeddedResource Include="catalog.tsv" />
     <EmbeddedResource Include="bindings.txt" />
     <EmbeddedResource Include="runtimes.json" />
+    <EmbeddedResource Include="anr.sha256" LogicalName="BlackTea.anr.sha256" />
   </ItemGroup>
 </Project>

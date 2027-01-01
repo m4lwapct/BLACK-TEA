@@ -1,3 +1,12 @@
+## BLACK-TEA 0.8.8 · Windows x64
+
+- The renderer combines lighting probe weights in one exponential, skips redundant probe texture reads and avoids sampling rejected history. These changes keep the selected resolution, draw distance and sample counts.
+- **Enhanced** sharpens glossy highlights on wet surfaces and clear coats and reduces trails when a reflection changes. **RAW** applies a stronger effect and gives more weight to the current frame. Both keep spatial filtering for glass. RAW may show more shimmer. Both modes can cost GPU time. Choose **Game** for the lowest reflection cost.
+- **ANR SR** and **ANR RR** are in beta. Choose them from Home or Launch and confirm the optional SDK download on first use. Once installed, you can switch providers in F10. ANR 2× frame generation is optional.
+- The Home portrait reacts to pointer movement and pauses during gameplay.
+
+This build has no gameplay benchmark. Actual frame times depend on the GPU, scene and settings. Radeon support remains experimental. Game files and optional graphics runtimes are separate.
+
 ## BLACK-TEA 0.8.7 · Windows x64
 
 [Windows installer](https://github.com/m4lwapct/BLACK-TEA/releases/download/v0.8.7/BLACK-TEA-Setup-x64.exe) · [Portable ZIP](https://github.com/m4lwapct/BLACK-TEA/releases/download/v0.8.7/BLACK-TEA-0.8.7-Win64.zip) · [Source](https://github.com/m4lwapct/BLACK-TEA/releases/download/v0.8.7/BLACK-TEA-0.8.7-Source.zip) · [SHA256 checksums](https://github.com/m4lwapct/BLACK-TEA/releases/download/v0.8.7/SHA256SUMS.txt)

@@ -1486,6 +1486,35 @@ mod tests {
     }
 
     #[test]
+    fn anr_upscaler_round_trips_launcher_and_f10_choices() {
+        let mut s = open_menu();
+        s.path = std::env::temp_dir().join(format!("larp-anr-menu-{}.ini", std::process::id()));
+        let contents = "[picture]\nupscaler = anr-sr\nupscaler_mode = quality\n; keep\n";
+        std::fs::write(&s.path, contents).unwrap();
+        s.file = file::File::parse(contents);
+        s.opts = crate::settings::options(&s.path, &s.file);
+        let i = s.opts.iter().position(|o| o.def.target == Target::Upscaler).unwrap();
+        assert!(on_page(&s, 0).contains(&i));
+        assert!(s.opts[i].env.is_none());
+        assert_eq!(s.opts[i].written(), Some(4.0));
+        for (key, label, value) in [
+            ("anr-rr", "ANR RR (Beta)", 5.0), ("fsr", "fsr", 2.0),
+            ("anr-sr", "ANR SR (Beta)", 4.0), ("off", "Game Default (TAAU)", 0.0),
+        ] {
+            let pick = s.opts[i].def.choices.iter().position(|c| c.text == key).unwrap();
+            change(&mut s, i, Some(pick));
+            let opt = &s.opts[i];
+            assert_eq!(opt.text(opt.wanted), label);
+            let saved = std::fs::read_to_string(&s.path).unwrap();
+            assert!(saved.contains(&format!("upscaler = {key}\n")));
+            assert!(saved.contains("upscaler_mode = quality\n; keep"));
+            let loaded = crate::settings::options(&s.path, &file::File::parse(&saved));
+            assert_eq!(loaded[i].written(), Some(value));
+        }
+        std::fs::remove_file(s.path).unwrap();
+    }
+
+    #[test]
     fn rain_fix_changes_live_and_reset_restores_the_launcher_default() {
         let mut s = open_menu();
         s.path = std::env::temp_dir().join(format!("larp-rain-menu-{}.ini", std::process::id()));
