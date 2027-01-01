@@ -14,7 +14,7 @@ pub(crate) fn current() -> Focus {
     *FOCUS.get_or_init(|| {
         let focus = match std::env::var("BLACK_TEA_FOCUS").as_deref() {
             Ok("FPS") => Focus::Fps,
-            Ok("GIVE ME BEST") => Focus::Best,
+            Ok("GIVE ME BEST" | "GIVE THE BEST") => Focus::Best,
             Ok("Graphics" | "ULTRA") => Focus::Graphics,
             _ => Focus::Balanced,
         };

@@ -295,7 +295,7 @@ class Tests
             var ultraTest=Profile.WithValue(demo.Focus(3),"draw_scale","75%").SetOption("rawReflections","On");
             var ue=Engine.StartInfo(ultraTest,card,false,tmp);
             var bestTest=Engine.StartInfo(ultraTest.Focus(4).SetOption("rawReflections",""),card,false,tmp);
-            Check(ue.ArgumentList.Contains("series-x") && ue.Environment["BLACK_TEA_ULTRA"]=="1" && ue.Environment["LARP_TEXTURE_DETAIL"]=="full" && ue.Environment["LARP_DRAW_SCALE"]=="1" && ue.Environment["LARP_TITLE_DENOISERS"]=="reflections","ULTRA and RAW");
+            Check(ue.ArgumentList.Contains("series-x") && ue.Environment["BLACK_TEA_SCENE_PROFILE"]=="auto" && ue.Environment["BLACK_TEA_FOCUS"]=="ULTRA" && ue.Environment["LARP_TEXTURE_DETAIL"]=="full" && !ue.Environment.ContainsKey("LARP_DRAW_SCALE") && ue.Environment["LARP_TITLE_DENOISERS"]=="reflections","ULTRA and RAW");
             Check(bestTest.ArgumentList.Contains("series-s") && !bestTest.Environment.ContainsKey("BLACK_TEA_ULTRA") && !bestTest.Environment.ContainsKey("LARP_TITLE_DENOISERS") && bestTest.Environment["BLACK_TEA_VRAM"]=="best","best stays independent of ultra and raw");
             var desktop=new Machine(new Gpu("NVIDIA GeForce RTX 5080",16384),32768,16,3840,2160);
             Check(Gpu.Parse("TEA_GPU\t10de\t8192\tdxgi\tNVIDIA GeForce RTX 4060\r\n") is {IsRtx:true,MiB:8192} &&
@@ -352,14 +352,40 @@ class Tests
                     var pro=demo.SetOption("console",Preferences.ProPreset).Focus(focus);
                     var proInfo=Engine.StartInfo(pro,pcGpu,false,tmp);
                     var xInfo=Engine.StartInfo(forced.SetOption("console","Series X"),pcGpu,false,tmp);
+                    const string sceneKey="BLACK_TEA_SCENE_PROFILE";
+                    var sInfo=Engine.StartInfo(forced,pcGpu,false,tmp);
+                    var autoInfo=Engine.StartInfo(autoConsole,pcGpu,false,tmp);
+                    Check(sInfo.ArgumentList.Contains("series-s") && sInfo.Environment[sceneKey]=="series-s" &&
+                        xInfo.Environment[sceneKey]=="series-x" && proInfo.Environment[sceneKey]=="pro-rt" &&
+                        new[]{sInfo,xInfo,proInfo}.All(start=>!start.Environment.ContainsKey("BLACK_TEA_ULTRA") &&
+                            start.Environment["LARP_RESOLUTION"]==autoInfo.Environment["LARP_RESOLUTION"]) &&
+                        autoInfo.Environment[sceneKey]=="auto" && !autoInfo.Environment.ContainsKey("BLACK_TEA_ULTRA") &&
+                        !Engine.StartInfo(pro,pcGpu,true,tmp).Environment.ContainsKey(sceneKey) &&
+                        Engine.StartInfo(pro.Recovery(),pcGpu,false,tmp).Environment[sceneKey]=="series-x",
+                        "scene profile independent of focus, resolution and shader preparation "+focus);
                     Check(forced.Model(pcGpu)=="series-s" && xInfo.ArgumentList.Contains("series-x") &&
                         proInfo.ArgumentList.SequenceEqual(xInfo.ArgumentList) && proInfo.Environment["BLACK_TEA_MATERIAL_AF"]=="16" &&
-                        (xInfo.Environment.TryGetValue("BLACK_TEA_MATERIAL_AF",out var af)?af:null)== (focus==3?"8":focus==2?"4":null) &&
-                        proInfo.Environment.Where(kv=>kv.Key!="BLACK_TEA_MATERIAL_AF").OrderBy(kv=>kv.Key)
-                            .SequenceEqual(xInfo.Environment.Where(kv=>kv.Key!="BLACK_TEA_MATERIAL_AF").OrderBy(kv=>kv.Key)) &&
+                        (xInfo.Environment.TryGetValue("BLACK_TEA_MATERIAL_AF",out var af)?af:null)== (focus==3?"8":focus==4?"4":null) &&
+                        proInfo.Environment.Where(kv=>kv.Key!="BLACK_TEA_MATERIAL_AF" && kv.Key!="BLACK_TEA_SCENE_PROFILE").OrderBy(kv=>kv.Key)
+                            .SequenceEqual(xInfo.Environment.Where(kv=>kv.Key!="BLACK_TEA_MATERIAL_AF" && kv.Key!="BLACK_TEA_SCENE_PROFILE").OrderBy(kv=>kv.Key)) &&
                         Engine.Header(pro,pcGpu).Contains("Console PS5 PRO+RT") && !Engine.StartInfo(pro,pcGpu,true,tmp).Environment.ContainsKey("BLACK_TEA_MATERIAL_AF"),
                         "manual console, Pro filtering and shader isolation "+focus);
                 }
+            }
+            var limits=demo.SetOption("cardBudget","8192").SetOption("streamBudget","3072").SetOption("keptMipsMb","200");
+            var fullPolicy=limits.SetOption("fullVram","On");
+            foreach(var device in new[]{card,new Gpu("AMD Radeon RX 7800 XT",16384)}) {
+                var more=Engine.StartInfo(fullPolicy,device,false,tmp);
+                var regular=Engine.StartInfo(limits,device,false,tmp);
+                Check(more.Environment["BLACK_TEA_VRAM"]=="full" && more.Environment["LARP_TEXTURE_DETAIL"]=="full" &&
+                    int.Parse(more.Environment["LARP_KEPT_MIPS_MB"]!)>200 && !more.ArgumentList.Contains("--card-budget") &&
+                    !more.ArgumentList.Contains("--stream-budget") && regular.ArgumentList.Contains("--stream-budget") &&
+                    regular.ArgumentList.Contains("--card-budget") && regular.Environment["LARP_KEPT_MIPS_MB"]=="200" &&
+                    Engine.StartInfo(fullPolicy with {Schedule=2},device,false,tmp).Environment["BLACK_TEA_VRAM"]!="full" &&
+                    Engine.StartInfo(fullPolicy,device,true,tmp).Environment["BLACK_TEA_VRAM"]!="full","optional VRAM policy "+device.Name);
+                var low=Engine.StartInfo(demo.Focus(3).SetOption("console","Series S").Reflection("Enhanced"),device,false,tmp);
+                Check(!low.Environment.ContainsKey("BLACK_TEA_REFLECTIONS") && !low.Environment.ContainsKey("LARP_TEXTURE_DETAIL") &&
+                    low.Environment["BLACK_TEA_SCENE_PROFILE"]=="series-s","low profile cannot be overridden by Ultra + Enhanced");
             }
             var proMode=demo.SetOption("console",Preferences.ProPreset);
             Check(proMode.Recovery().Pro && proMode.Recovery().MaterialAf==0 && PcPresets.Apply(proMode,desktop,2,true).Pro,
@@ -604,15 +630,16 @@ class Tests
                 !Engine.StartInfo(fsr.SetOption("fsrEdges","Manual"),rx,false,tmp).Environment.ContainsKey("BLACK_TEA_FSR_EDGES"),
                 "Radeon FSR edge guard is reversible and vendor scoped");
             Check(Path.GetFileName(baselineEnv["LARP_SHADER_REPLACE"])=="shader-replace","preserve RC5 NVIDIA replacement set");
-            Check((demo with {RenderFocus=3}).FocusName=="Graphics" && Preferences.FocusNames.Length==5,"migrate prior Ultra priority to Graphics");
+            Check((demo with {RenderFocus=3}).PlayId==4 && Preferences.FocusNames.SequenceEqual(new[]{"FPS","GIVE THE BEST","ULTRA"}) &&
+                Preferences.PlayOrder.SequenceEqual(new[]{0,4,3}),"legacy priorities migrate to middle style");
             foreach(int focus in new[]{0,1,2}) {
                 var focused=demo with {RenderFocus=focus};
                 var e=Engine.StartInfo(focused,card,false,tmp).Environment;
                 bool tiled=card.IsRtx && focused.Schedule!=2;
                 bool planned=(card.IsRtx || focus==0) && focused.Schedule!=2;
                 Check(e["BLACK_TEA_FOCUS"]==focused.FocusName && e.Count==baselineEnv.Count+(planned?1:0)-(baselineEnv.ContainsKey("BLACK_TEA_BIND_PLAN")?1:0)+
-                        (focus==0 && tiled?1:0)-(baselineEnv.ContainsKey("BLACK_TEA_VRS")?1:0)+(focus==2?1:0) &&
-                    (e.TryGetValue("BLACK_TEA_MATERIAL_AF",out var level)?level:null)==(focus==2?"4":null) &&
+                        (focus==0 && tiled?1:0)-(baselineEnv.ContainsKey("BLACK_TEA_VRS")?1:0)+(focus==4?1:0) &&
+                    (e.TryGetValue("BLACK_TEA_MATERIAL_AF",out var level)?level:null)==(focus==4?"4":null) &&
                     e.ContainsKey("BLACK_TEA_VRS")== (focus==0 && tiled) &&
                     e.ContainsKey("BLACK_TEA_BIND_PLAN")==planned &&
                     e.ContainsKey("LARP_SHARPEN_RCAS_TILE")==tiled &&
@@ -805,7 +832,7 @@ class Tests
                 var window=new MainWindow(gpu,p,tmp);
                 foreach(var adapter in new[]{new Gpu("NVIDIA RTX 5070",12288),new Gpu("AMD Radeon RX 7800 XT",16384)}) {
                     string playHome=Path.Combine(tmp,"console-test-"+adapter.Id);
-                    var preview=new MainWindow(adapter,new Preferences("","","",0,1,1).ForDevice(adapter),playHome);
+                    var preview=new MainWindow(adapter,new Preferences("","","",0,1,1).SetOption("pcPreset","Clarity").ForDevice(adapter),playHome);
                     preview.Surface.Measure(new Size(1136,742));
                     preview.Surface.Arrange(new Rect(0,0,1136,742));
                     preview.Surface.UpdateLayout();
@@ -814,13 +841,37 @@ class Tests
                         "console picker fits quick settings "+adapter.Name);
                     foreach(int index in new[]{1,2,3,0}) {
                         preview.QuickConsole.SelectedIndex=index;
-                        int focus=index is 1 or 3?3:1;
-                        ((System.Windows.Controls.RadioButton)preview.Priorities.Children[focus]).IsChecked=true;
+                        int focus=index is 1 or 3?3:4;
+                        ((System.Windows.Controls.RadioButton)preview.Priorities.Children[Array.IndexOf(Preferences.PlayOrder,focus)]).IsChecked=true;
                         var loaded=Preferences.Load(adapter,playHome);
                         Check(preview.QuickConsole.SelectedIndex==index && loaded.ConsoleChoice==Preferences.ConsoleChoices[index] &&
                             loaded.Model(adapter)==(index is 1 or 0?"series-s":"series-x") && loaded.FocusIndex==focus,
                             "console choice saved "+index+" "+adapter.Name);
                     }
+                    Check(preview.Activity.Text=="AUTO → SERIES S   /   GIVE THE BEST","Auto label reflects current mode");
+                    ((System.Windows.Controls.RadioButton)preview.Priorities.Children[2]).IsChecked=true;
+                    Check(preview.Activity.Text=="AUTO → SERIES X   /   ULTRA","Auto tracks Ultra");
+                    preview.QuickConsole.SelectedIndex=1;
+                    Check(preview.Activity.Text=="SERIES S   /   ULTRA","manual S beats Auto while Ultra");
+                    ((System.Windows.Controls.RadioButton)preview.Priorities.Children[1]).IsChecked=true;
+                    Check(preview.Activity.Text=="SERIES S   /   GIVE THE BEST","manual S persists through mode changes");
+                    preview.QuickConsole.SelectedIndex=2;
+                    Check(preview.Activity.Text=="SERIES X   /   GIVE THE BEST","manual X beats Auto");
+                    preview.QuickConsole.SelectedIndex=3;
+                    Check(preview.Activity.Text=="PS5 PRO+RT   /   GIVE THE BEST" && !preview.Activity.ToolTip.ToString()!.Contains("Clarity"),"legacy label does not mask Pro");
+                    preview.ModeTab.IsChecked=true;
+                    preview.SetupTab.IsChecked=true;
+                    preview.Surface.Measure(new Size(1136,742));
+                    preview.Surface.Arrange(new Rect(0,0,1136,742));
+                    preview.Surface.UpdateLayout();
+                    Check(preview.SearchPc.ActualWidth>50 && preview.GetPackages.ActualWidth>90 && preview.FullVram.ActualHeight>0 &&
+                        preview.PackageSummary.TranslatePoint(new Point(preview.PackageSummary.ActualWidth,0),preview.SearchPc).X<=0,
+                        "both runtime actions fit next to the summary");
+                    preview.FullVram.IsChecked=true;
+                    preview.FullVram.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.CheckBox.ClickEvent));
+                    Check(Preferences.Load(adapter,playHome).FullVram,"VRAM switch persists");
+                    preview.SetActivity(false);
+                    Check(preview.Activity.Text=="IN SESSION   /   PS5 PRO+RT   /   GIVE THE BEST","session label shows profile and priority");
                     preview.Close();
                 }
                 // The normal executable constructs its window before Application.Run.
@@ -1007,13 +1058,13 @@ class Tests
                     modePicker.SelectedIndex=0;
                     Check(!Preferences.Load(desktop.Gpu,tmp).Overlay,"turn startup overlay off from the launcher");
                     Click(fixture.HudLink);
-                    Check(fixture.Priorities.Children.Count==5 && fixture.Schedules.Children.Count==2,"five priorities and separate compatibility controls");
+                    Check(fixture.Priorities.Children.Count==3 && fixture.Schedules.Children.Count==2,"three priorities and separate compatibility controls");
                     var beforeFocus=Preferences.Load(desktop.Gpu,tmp);
-                    foreach(var idx in new[]{0,2,3,4,1})
+                    foreach(var idx in new[]{0,2,1})
                     {
                         ((System.Windows.Controls.RadioButton)fixture.Priorities.Children[idx]).IsChecked=true;
                         var selectedFocus=Preferences.Load(desktop.Gpu,tmp);
-                        Check(selectedFocus.RenderFocus==idx && selectedFocus.Schedule==beforeFocus.Schedule &&
+                        Check(selectedFocus.RenderFocus==Preferences.PlayOrder[idx] && selectedFocus.Schedule==beforeFocus.Schedule &&
                             selectedFocus.Mode==beforeFocus.Mode && selectedFocus.Size==beforeFocus.Size &&
                             selectedFocus.UpscaleLabel==beforeFocus.UpscaleLabel && selectedFocus.FG==beforeFocus.FG &&
                             fixture.PlayLabel.Text=="Play • "+selectedFocus.FocusName,"persist independent priority "+idx);

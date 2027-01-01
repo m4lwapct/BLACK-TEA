@@ -12,6 +12,7 @@ pub(super) enum Mode {
     Balanced,
     Fast,
     Best,
+    Full,
 }
 
 #[derive(Clone, Copy)]
@@ -24,6 +25,7 @@ pub(super) static POLICY: LazyLock<Policy> = LazyLock::new(|| {
     let mode = match std::env::var("BLACK_TEA_VRAM").as_deref() {
         Ok("balanced") => Mode::Balanced,
         Ok("best") => Mode::Best,
+        Ok("full") => Mode::Full,
         Ok("fast") => Mode::Fast,
         _ => Mode::Base,
     };
@@ -39,7 +41,7 @@ impl Policy {
     // Limit extra reserve on small cards and taper it above a 12 GiB
     // DXGI budget. The driver may vary the budget on each frame.
     fn scale(self, budget: u64, bytes: u64) -> u64 {
-        if self.mode == Mode::Base || budget == 0 || budget >= 16 * GIB {
+        if matches!(self.mode, Mode::Base | Mode::Full) || budget == 0 || budget >= 16 * GIB {
             return 0;
         }
         let bytes = bytes.min(budget / 20);
@@ -81,6 +83,15 @@ mod tests {
         assert_eq!(p.margin(10 * GIB), 64 * MIB);
         assert_eq!(p.placement(8 * GIB, true, 512 * MIB), 512 * MIB);
         assert_eq!(Policy { frame_gen: false, ..p }.margin(8 * GIB), 0);
+    }
+
+    #[test]
+    fn full_keeps_the_dxgi_floor_without_extra_reservations() {
+        let p = Policy { mode: Mode::Full, frame_gen: true };
+        assert!(p.reuse_reads());
+        assert_eq!(p.margin(10 * GIB), 0);
+        assert_eq!(p.placement(10 * GIB, true, 0), 0);
+        assert_eq!(p.placement(6 * GIB, true, 512 * MIB), 512 * MIB);
     }
 
     #[test]

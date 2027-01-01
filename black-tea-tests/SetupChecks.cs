@@ -26,8 +26,10 @@ internal static class SetupChecks
         var enhancedEnv=Engine.StartInfo(enhanced,ampere,false,tmp).Environment;
         foreach(var mode in new[]{"Enhanced","Game","RAW"}) {
             var active=enhanced.Reflection(mode).Focus(0);
-            check(active.ReflectionMode==mode && Engine.Header(active,ampere).Contains(" | "+mode+" reflections"),
-                "FPS selection keeps and reports "+mode+" reflections");
+            check(active.ReflectionMode==mode && Engine.Header(active,ampere).Contains(" | Low reflections") &&
+                !Engine.StartInfo(active,ampere,false,tmp).Environment.ContainsKey("BLACK_TEA_REFLECTIONS") &&
+                !Engine.StartInfo(active,ampere,false,tmp).Environment.ContainsKey("LARP_TITLE_DENOISERS"),
+                "FPS temporarily suspends "+mode+" reflections");
         }
         check(enhancedEnv["BLACK_TEA_REFLECTIONS"]=="1" && !enhancedEnv.ContainsKey("LARP_TITLE_DENOISERS") &&
             !Engine.StartInfo(enhanced.Reflection("Game"),ampere,false,tmp).Environment.ContainsKey("BLACK_TEA_REFLECTIONS"),
@@ -41,6 +43,25 @@ internal static class SetupChecks
             RuntimePackages.Install("DLSS",dir,new Progress<string>(),default,(_,target,_)=>File.WriteAllTextAsync(target,"bad download")).GetAwaiter().GetResult();
             throw new Exception("accepted modified download");
         } catch(InvalidDataException) {check(File.ReadAllText(dll)=="original","failed download preserves runtime");}
+        check(RuntimeSearch.Find([dir],["DLSS"],default).Count==0,"system scan rejects corrupt local DLL");
+        var fixture=RuntimePackages.Catalog["DLSS"];
+        try {
+            var hash=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(dll)));
+            RuntimePackages.Catalog["DLSS"]=fixture with {Files=[fixture.Files[0] with {Hash=hash}]};
+            var matches=RuntimeSearch.Find([dir,dir],["DLSS"],default);
+            var target=Path.Combine(tmp,"copy");
+            check(matches.Count==1,"scan finds a single valid nested runtime");
+            RuntimeSearch.Import(matches,target,default);
+            check(File.ReadAllText(Path.Combine(target,"dlss","nvngx_dlss.dll"))=="original","local import with verified bytes");
+            File.WriteAllText(dll,"altered");
+            try {
+                RuntimeSearch.Import(matches,target,default);
+                throw new Exception("modified local DLL accepted");
+            } catch(InvalidDataException) {
+                check(File.ReadAllText(Path.Combine(target,"dlss","nvngx_dlss.dll"))=="original","changed DLL rejected before commit");
+            }
+            File.WriteAllText(dll,"original");
+        } finally {RuntimePackages.Catalog["DLSS"]=fixture;}
         var good=Path.Combine(dir,"new");
         File.WriteAllText(good,"replacement");
         try {

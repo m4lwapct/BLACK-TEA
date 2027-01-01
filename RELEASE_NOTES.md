@@ -1,3 +1,14 @@
+## BLACK-TEA 0.8.6 · Windows x64
+
+[Windows installer](https://github.com/m4lwapct/BLACK-TEA/releases/download/v0.8.6/BLACK-TEA-Setup-x64.exe) · [Portable ZIP](https://github.com/m4lwapct/BLACK-TEA/releases/download/v0.8.6/BLACK-TEA-0.8.6-Win64.zip) · [SHA256 checksums](https://github.com/m4lwapct/BLACK-TEA/releases/download/v0.8.6/SHA256SUMS.txt)
+
+- **Launch → Quick settings → Console profile** now applies scene quality independently of output resolution. Series S keeps most effects Low and suspends Enhanced and RAW reflections. Series X increases surface detail. PS5 PRO+RT uses the Series X renderer with higher texture, lighting and shadow settings. It requires the same Xbox game files. Full Scene RT enables ray-traced sun and local shadows. Recovery uses Series X settings instead.
+- **Launch → Play style** offers FPS, GIVE THE BEST and ULTRA. Balanced and Graphics selections migrate to GIVE THE BEST. In Auto, FPS uses the low scene profile and ULTRA uses Series X. Manual console selection stays in effect across styles.
+- **Use more VRAM for textures** requests full mips, increases texture cache capacity and allows up to 40 texture upgrades per frame. It temporarily ignores custom card, streaming and cache limits. Windows memory pressure controls stay active. Leave this off if you experience stutter or memory pressure.
+- **Launch → Setup** offers Download from GitHub and Search PC. D3D12 comes from Microsoft NuGet. Local search checks common game libraries, Downloads and runtime folders. Review matching packages before copying. The DLSS 5 model must be supplied locally.
+
+Game files and optional runtimes are distributed separately. Radeon support remains experimental. Results vary by GPU and scene.
+
 ## BLACK-TEA 0.8.5 · Windows x64
 
 [Windows installer](https://github.com/m4lwapct/BLACK-TEA/releases/download/v0.8.5/BLACK-TEA-Setup-x64.exe) · [Portable ZIP](https://github.com/m4lwapct/BLACK-TEA/releases/download/v0.8.5/BLACK-TEA-0.8.5-Win64.zip) · [SHA256 checksums](https://github.com/m4lwapct/BLACK-TEA/releases/download/v0.8.5/SHA256SUMS.txt)

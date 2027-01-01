@@ -181,7 +181,7 @@ partial record Preferences
     {
         var p=SafeSettings() with { Overrides=Overrides.Keys.ToDictionary(k=>k,k=>"default") };
         return p.Reset("upscaler","upscaler_mode","frame_rate","upscaler_sharpener","upscaler_sharpening","frame_generator","frame_generation","neural_rendering","neural_rendering_scale","ray_reconstruction","texture_detail","reflex")
-            .SetOption("pcPreset","").SetOption("dlssInt8","").SetOption("alias","Off").SetOption("mods","Off").SetOption("output","").Focus(1);
+            .SetOption("pcPreset","").SetOption("dlssInt8","").SetOption("alias","Off").SetOption("mods","Off").SetOption("output","").Focus(4);
     }
 }
 
@@ -213,7 +213,8 @@ static class LaunchPolicy
         Flag("lazyPipelines","LARP_LAZY_PIPELINES");
         Copy("gameLanguage","LARP_GAME_LANGUAGE");Copy("dlssPreset","LARP_DLSS_PRESET");
         Copy("subrenderWorkers","LARP_SUBRENDER_WORKERS");Copy("mipBias","LARP_MIP_BIAS");
-        Copy("keptMipsMb","LARP_KEPT_MIPS_MB");Copy("dstorageCacheGb","LARP_DSTORAGE_CACHE_GB");
+        if(!p.FullVram || prep)Copy("keptMipsMb","LARP_KEPT_MIPS_MB");
+        Copy("dstorageCacheGb","LARP_DSTORAGE_CACHE_GB");
         if(p.Pick("dsInput")!="")
         {
             env["LARP_DUALSENSE"]=p.Pick("dsInput")=="native"?"native":"auto";
@@ -229,7 +230,7 @@ static class LaunchPolicy
         if(prep)return;
         if(p.Generator=="xess" && p.FG>1)env["LARP_XESS_FG"]=p.FG.ToString();
         foreach(var (key,flag) in new[]{("streamBudget","--stream-budget"),("cardBudget","--card-budget")})
-            if(p.Pick(key) is {Length:>0} n && uint.TryParse(n,out var value)&&value>0)
+            if(!p.FullVram && p.Pick(key) is {Length:>0} n && uint.TryParse(n,out var value)&&value>0)
             {info.ArgumentList.Add(flag);info.ArgumentList.Add(value.ToString(CultureInfo.InvariantCulture));}
         if(p.On("skipIntro")){info.ArgumentList.Add("--");info.ArgumentList.Add("-skipToIIS");}
     }

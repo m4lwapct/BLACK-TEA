@@ -252,7 +252,7 @@
             </Button>
             <Button x:Name="HudLink" Content="F9   Frame display" Click="Hud_Click" Foreground="#FF6B83" Background="#212432" FontSize="13" Padding="5,6" ToolTip="Set startup view, position and size"/>
             <TextBlock Text="F10   Live settings" HorizontalAlignment="Center" Foreground="#B9BFD0" FontSize="12" Margin="0,7,0,10"/>
-            <TextBlock Text="VERSION    0.8.5" HorizontalAlignment="Center" Foreground="#FF9AAA" FontSize="11" FontWeight="SemiBold"/>
+            <TextBlock Text="VERSION    0.8.6" HorizontalAlignment="Center" Foreground="#FF9AAA" FontSize="11" FontWeight="SemiBold"/>
           </StackPanel>
         </Grid>
       </Border>
@@ -362,8 +362,12 @@
               </Grid>
               <Border Height="1" Background="#323542" Margin="0,0,0,9"/>
               <StackPanel Visibility="{Binding IsChecked, ElementName=ModeTab, Converter={StaticResource VisibleIf}}">
-                <UniformGrid x:Name="Priorities" Columns="1" Height="234" ToolTip="Choose the render mode for your next session."/>
-                <TextBlock x:Name="ModeHint" TextTrimming="CharacterEllipsis" Foreground="#B6BACC" FontSize="13" Margin="6,8,0,0"/>
+                <UniformGrid x:Name="Priorities" Columns="1" Height="150" ToolTip="Choose the render mode for your next session."/>
+                <TextBlock x:Name="ModeHint" TextTrimming="CharacterEllipsis" Foreground="#B6BACC" FontSize="13" Margin="6,5,0,0"/>
+                <Border Height="1" Background="#323542" Margin="4,11,4,10"/>
+                <CheckBox x:Name="FullVram" Margin="6,0,0,0" Content="Use more VRAM for textures" Click="FullVram_Click"
+                    ToolTip="Uses full mips and a larger texture cache. Temporarily ignores custom VRAM, streaming and texture cache limits. Windows memory limits still apply."/>
+                <TextBlock x:Name="MemoryHint" Foreground="#B1B6CA" FontSize="12" TextWrapping="Wrap" Margin="6,5,6,0"/>
               </StackPanel>
               <StackPanel Visibility="{Binding IsChecked, ElementName=OutputTab, Converter={StaticResource VisibleIf}}" Margin="0,6,0,0">
               <Grid x:Name="ScalingHeaders" Margin="0,1,0,4">
@@ -488,13 +492,15 @@
                 </Grid>
               </StackPanel>
               <StackPanel Visibility="{Binding IsChecked, ElementName=SetupTab, Converter={StaticResource VisibleIf}}">
-              <Grid Margin="0,7,0,0">
-                <StackPanel Width="216" HorizontalAlignment="Left">
-                  <TextBlock Text="Graphics runtimes" FontWeight="SemiBold" FontSize="14"/>
-                  <TextBlock x:Name="PackageSummary" Foreground="#B1B6CA" TextTrimming="CharacterEllipsis" FontSize="12" Margin="0,4,0,0"/>
+              <Grid Margin="0,4,0,0">
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <TextBlock x:Name="PackageSummary" Foreground="#B1B6CA" TextTrimming="CharacterEllipsis" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
+                  <Button x:Name="SearchPc" Content="Search PC" Click="SearchPc_Click" Background="#303441" Padding="8,6" FontSize="12"
+                          ToolTip="Find verified graphics DLLs in common install folders, game libraries and Downloads. Review results before copying."/>
+                  <Button x:Name="GetPackages" Content="Download from GitHub" Click="GetPackages_Click" Margin="6,0,0,0"
+                          Background="#B42032" Foreground="White" Padding="8,6" FontSize="12"/>
                 </StackPanel>
-                <Button x:Name="GetPackages" Content="Install missing" Click="GetPackages_Click" HorizontalAlignment="Right"
-                        VerticalAlignment="Center" Background="#B42032" Foreground="White" Width="130" Padding="7,6"/>
               </Grid>
               <Border Height="1" Background="#303341" Margin="0,7"/>
               <Grid>
@@ -723,7 +729,7 @@
         <Grid Grid.Row="6">
           <Button Content="Logs" HorizontalAlignment="Left" Background="Transparent" Foreground="#E2DADC" Padding="2,4" Click="Logs_Click"/>
           <Button x:Name="Compare" Content="Performance report" HorizontalAlignment="Left" Background="Transparent" Margin="64,0,0,0" Foreground="#FF6B83" Padding="2,4" Click="Compare_Click"/>
-          <Button x:Name="CancelPackages" Content="Cancel download" Background="#491921" Click="CancelPackages_Click" Visibility="Collapsed" Margin="202,0,0,0" HorizontalAlignment="Left"/>
+          <Button x:Name="CancelPackages" Content="Cancel" Background="#491921" Click="CancelPackages_Click" Visibility="Collapsed" Margin="202,0,0,0" HorizontalAlignment="Left"/>
           <TextBlock x:Name="Status" Style="{StaticResource Hint}" MaxWidth="665" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" FontSize="13" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
         </Grid>
       </Grid>

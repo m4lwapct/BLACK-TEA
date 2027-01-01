@@ -364,11 +364,11 @@ record Report(int Samples,double Median,double? AtBudget,int Hitches,int Pipelin
             foreach(var (previous,rc) in Enumerable.Range(3,27).Reverse()
                 .Select(i=>("0.7.0-rc."+i,i)).Prepend(("0.8.0",30)).Prepend(("0.8.1",31))
                 .Prepend(("0.8.2-rc.1",32)).Prepend(("0.8.2-rc.2",33)).Prepend(("0.8.2-rc.3",34)).Prepend(("0.8.2-rc.4",35))
-                .Concat(Enumerable.Range(5,5).Select(i=>("0.8.2-rc."+i,31+i))))
+                .Concat(Enumerable.Range(5,5).Select(i=>("0.8.2-rc."+i,31+i))).Append(("0.8.5",41)).Append(("0.8.6-rc.1",42)))
             foreach(int focus in rc>=12 ? new[]{0,1,2,3,4} : rc is 6 or 7 ? new[]{0,1,2,3} : new[]{0,1,2}) {
                 bool legacy=focus==3 && rc<12;
                 var old=p.Focus(legacy?2:focus);
-                string key=ForVersion(Engine.Header(old,gpu),previous);
+                string key=ForVersion(Engine.Header(old,gpu),previous).Replace(" | Focus GIVE THE BEST"," | Focus GIVE ME BEST");
                 if(legacy)key=key.Replace(" | Focus Graphics"," | Focus Ultra");
                 versions[key]=previous;
                 priorities[key]=legacy?"Ultra":old.FocusName;

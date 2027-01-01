@@ -471,6 +471,12 @@ fn lower_categories() {
     let process = crate::cardmem::figures().map_or(0, |f| f.budget);
     // Apply PR #746 only to a discrete NVIDIA adapter under Wine.
     let nvidia_wine = physical != 0 && crate::host::on_wine() && larp_shader::emit::host_nvidia();
+    // Allow the title's full category sizes. Never bypass the Wine driver
+    // workaround, an explicit pager limit, or the separate DXGI pressure path.
+    if asked == 0 && !nvidia_wine && std::env::var("BLACK_TEA_VRAM").as_deref() == Ok("full") {
+        tracing::info!("streamed memory: retaining native texture categories (full VRAM)");
+        return;
+    }
     let asked = auto_category_target(asked, process, physical, nvidia_wine);
     if asked == 0 {
         return;

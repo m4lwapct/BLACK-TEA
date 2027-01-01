@@ -36,8 +36,8 @@ public partial class MainWindow
         QuickConsole.ItemsSource=prefs.Ultra?AutoX:AutoS;
         QuickConsole.SelectedIndex=Array.IndexOf(Preferences.ConsoleChoices,prefs.ConsoleChoice);
         ConsoleRow.ToolTip=prefs.Pro
-            ? "Based on Series X. Keeps your current Scene RT setting. Uses up to 16× anisotropic texture filtering outside Recovery. Requires the same Xbox game files."
-            : "Auto uses Series X for Ultra and Series S otherwise. A manual choice stays selected across presets. PS5 PRO+RT uses Series X and respects your Scene RT setting.";
+            ? "Ultra textures, RT sun and local shadows and 16× filtering. Recovery uses the Series X profile. Reduced RT keeps the lighter shadow path."
+            : "Auto scales scene quality with Play style. Series S keeps most settings Low, even on Ultra. Series X ranges from Medium to High with extra texture detail.";
         QuickNrRow.Visibility=QuickPassRow.Visibility=gpu.IsRtx?Visibility.Visible:Visibility.Collapsed;
         QuickVrsRow.Visibility=QuickNoiseRow.Visibility=gpu.IsRtx || gpu.NativeRadeon
             ?Visibility.Visible:Visibility.Collapsed;
@@ -90,13 +90,14 @@ public partial class MainWindow
             BuildSettings();
             Set(next);
             if(box==QuickConsole && next.Pro)
-                Status.Text=next.Schedule==2?"PS5 PRO+RT uses Series X. Recovery disables extra texture filtering.":"PS5 PRO+RT uses Series X with up to 16× anisotropic filtering for angled surfaces.";
+                Status.Text=next.Schedule==2?"Recovery uses the Series X profile without the Pro enhancements.":"PS5 PRO+RT uses Series X with 16× filtering. Full Scene RT enables the RT shadow preset.";
             else if(box==QuickConsole && next.Model(gpu)=="series-s" && next.Overrides.GetValueOrDefault("upscaler_mode")=="native")
                 Status.Text="Series S native requires DLSS at a supported resolution up to 1440p. Unsupported modes fall back to Quality.";
         });
     }
 
     void RepeatNr_Click(object sender,RoutedEventArgs e)=>Guard(()=>Set(prefs.SetOption("nrTwice",RepeatNr.IsChecked==true?"On":"")));
+    void FullVram_Click(object sender,RoutedEventArgs e)=>Guard(()=>Set(prefs.SetOption("fullVram",FullVram.IsChecked==true?"On":"")));
     void QuickVsync_Click(object sender,RoutedEventArgs e)=>Guard(()=>Set(prefs.SetOption("vsync",QuickVsync.IsChecked==true?"On":"")));
     void QuickHud_Click(object sender,RoutedEventArgs e)=>Guard(()=>Set(prefs with {Overlay=QuickHud.IsChecked==true}));
 
@@ -118,15 +119,16 @@ public partial class MainWindow
             "balanced"=>"Warm pipelines and reuse previous compute checks.",
             _=>"Translate shaders only. Some pipelines build in play."
         };
-        ReflectionHelp.Text=prefs.ReflectionMode switch {
+        Reflections.IsEnabled=!prefs.LowScene;
+        ReflectionHelp.Text=prefs.LowScene?"Low reflections active. Enhanced and RAW are saved for other profiles.":prefs.ReflectionMode switch {
             "RAW"=>"Enhanced detail without spatial filtering. Noise may be visible on moving surfaces.",
             "Enhanced"=>"Ultra mirrors, 8 samples and 2048 × 1024 water with filtering. Restart required.",
-            _=>prefs.Ultra?"Ultra preset with standard water resolution.":"Use the game's reflection settings and filtering."
+            _=>"Use the selected scene profile and standard reflection filtering."
         };
         ReflectionHelp.ToolTip="Restart to apply. Enhanced requests higher-quality mirrors and water with spatial filtering. RAW removes that filter. Water reflection resolution and the ray grid are separate. Higher settings can cost GPU time.";
         string[] labels=RuntimePackages.Select(prefs,gpu,true).ToArray();
         if(configHome!=Preferences.Home || packageKey==null)PackageSummary.Text=string.Join(" · ",labels);
-        PackageSummary.ToolTip="Check installed files and download only missing or incompatible packages. "+string.Join(" · ",labels);
+        PackageSummary.ToolTip="Download missing packages from GitHub. Microsoft D3D12 comes from NuGet. "+string.Join(" · ",labels);
         LatencyInfo.Text=(prefs.FG>1?$"{prefs.FG}× FG":"FG off")+(gpu.IsRtx?(prefs.Boost?" · Boost":" · Reflex "+(prefs.Overrides.GetValueOrDefault("reflex")=="off"?"off":"on")):"")+(prefs.On("vsync")?" · VSync":"");
         if(gpu.IsAmd && prefs.Generator=="xess"){
             GenerationLabel.Text="Requested limit";
@@ -167,7 +169,7 @@ public partial class MainWindow
         if(key==packageKey)return;
         packageKey=key;
         var request=++packageRequest;
-        GetPackages.Content="Install missing";
+        GetPackages.Content="Download from GitHub";
         SetupState.Text="CHECKING";
         SetupState.Foreground=Gold;
         PackageSummary.Text=string.Join(" · ",ids);
@@ -190,7 +192,7 @@ public partial class MainWindow
                 if(request!=packageRequest || ui.HasShutdownStarted)return;
                 if(missing==null) {
                     SetupState.Text="CHECK FILES";
-                    PackageSummary.Text="Choose Install missing to retry";
+                    PackageSummary.Text="Retry download";
                 } else if(needModel) {
                     SetupState.Text="MODEL REQUIRED";
                     PackageSummary.Text="Select your local DLSS 5 model folder";
@@ -198,8 +200,8 @@ public partial class MainWindow
                 } else {
                     SetupState.Text=missing.Length==0?"FILES READY":missing.Length+" MISSING";
                     SetupState.Foreground=missing.Length==0?System.Windows.Media.Brushes.PaleGreen:Gold;
-                    PackageSummary.Text=missing.Length==0?"Recommended packages verified":string.Join(" · ",missing);
-                    GetPackages.Content=missing.Length==0?"Check again":"Install missing";
+                    PackageSummary.Text=missing.Length==0?"DLLs ready":string.Join(" · ",missing);
+                    GetPackages.Content="Download from GitHub";
                 }
             });
         });
@@ -266,7 +268,7 @@ public partial class MainWindow
     async Task<bool> InstallPackages(string[] ids)
     {
         if(ids.Length==0)return true;
-        if(!Confirm("Install "+string.Join(", ",ids)+" in BLACK-TEA?\n\nDownloads are checked before replacement. Existing files in these packages may be replaced. No VODKA folder is required.")){
+        if(!Confirm("Install "+string.Join(", ",ids)+" in BLACK-TEA?\n\nDownloads use GitHub and Microsoft NuGet for D3D12. All files are verified before replacement.")){
             Status.Text="Installation cancelled.";return false;
         }
         using var source=new CancellationTokenSource();
@@ -284,7 +286,7 @@ public partial class MainWindow
                     await Task.Run(()=>RuntimePackages.Install(package,Engine.Bin,progress,source.Token));
                 } catch(Exception ex) when(!source.IsCancellationRequested) {
                     throw new IOException(package+" could not be installed.\n"+ex.Message+
-                        "\n\nRetry Install missing, or select Use local runtimes. Completed packages are kept.",ex);
+                        "\n\nRetry Download from GitHub, or select Use local runtimes. Completed packages are kept.",ex);
                 }
             }
             SyncFeatures();Describe();

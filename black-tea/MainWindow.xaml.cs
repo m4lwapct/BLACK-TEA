@@ -45,7 +45,7 @@ public partial class MainWindow : Window
         gpu=device;
         configHome=settingsHome??Preferences.Home;
         Closed+=(_,_)=>packageRequest++;
-        prefs=Profile.Sync(options.ForDevice(gpu),configHome).ForDevice(gpu);
+        prefs=Profile.Sync(options.ForDevice(gpu),configHome).ForDevice(gpu).CurrentStyle();
         if(gpu.IsAmd) {
             NrRow.Visibility=RtxRow.Visibility=Visibility.Collapsed;
             GeneratorRow.Visibility=RadeonRow.Visibility=Visibility.Visible;
@@ -134,7 +134,8 @@ public partial class MainWindow : Window
         Choices(NrSizes,scaleOrder.Select(i=>Preferences.NrNames[i]).ToArray(),
             prefs.Overrides.ContainsKey("neural_rendering_scale")?-1:Array.IndexOf(scaleOrder,prefs.NrScale),
             i=>prefs=prefs.Reset("neural_rendering_scale") with {NrScale=scaleOrder[i]});
-        Choices(Priorities,Preferences.FocusNames,prefs.FocusIndex,i=>prefs=prefs.Focus(i));
+        Choices(Priorities,Preferences.FocusNames,Array.IndexOf(Preferences.PlayOrder,prefs.PlayId),
+            i=>prefs=prefs.Focus(Preferences.PlayOrder[i]));
         if(gpu.IsAmd)
         {
             RadeonChoices.Children.Clear();
@@ -148,7 +149,7 @@ public partial class MainWindow : Window
                 prefs=Profile.WithValue(prefs,"upscaler",methods[i]);
 
                 SyncFeatures();
-                if(i==1 && !Engine.FsrReady(prefs.Runtime))Status.Text="Choose Install missing for FSR, or select TAAU.";
+                if(i==1 && !Engine.FsrReady(prefs.Runtime))Status.Text="Choose Download from GitHub for FSR, or select TAAU.";
             });
         }
         Choices(Sizes,["1080p","1440p","2160p"],prefs.Pick("output")==""?prefs.Size:-1,i=>prefs=prefs.SetOption("output","") with {Size=i});
@@ -304,13 +305,11 @@ public partial class MainWindow : Window
             if(panel==Priorities) {
                 button.Style=(Style)FindResource("PlayMode");
                 button.FontSize=13.5;
-                button.Tag=index switch { 0=>"\uE945",1=>"\uE9D9",2=>"\uE7F4",3=>"\uE734",_=>"\uE9D2" };
+                button.Tag=index switch { 0=>"\uE945",1=>"\uE9D2",_=>"\uE734" };
                 button.ToolTip=index switch {
-                    0=>"Prioritize frame rate",
-                    1=>"Standard texture streaming",
-                    2=>"Load fine detail sooner",
-                    3=>"Maximum scene detail",
-                    _=>"Adaptive batches, more VRAM"
+                    0=>"Favor frame rate",
+                    1=>"Detail and fast batches",
+                    _=>"Highest profile detail"
                 };
             }
             button.Checked+=(_,_)=>Guard(()=>{change(index); Describe(); prefs.Store(configHome);});
@@ -318,11 +317,23 @@ public partial class MainWindow : Window
         }
     }
 
+    // Always use the same effective console as the launch arguments.
+    string SessionLabel()
+    {
+        var model=prefs.Model(gpu)=="series-s"?"Series S":"Series X";
+        var profile=prefs.Pro?Preferences.ProPreset:prefs.ConsoleChoice=="Auto"?"Auto → "+model:model;
+        return profile.ToUpperInvariant()+"   /   "+prefs.FocusName.ToUpperInvariant();
+    }
+
     void Describe()
     {
         OutputLabel.Text=prefs.Pick("output","Resolution");
-        Activity.Text=prefs.Pick("pcPreset") is {Length:>0} name ? "PC   /   "+name.ToUpperInvariant()+"   •   BASE PRESET" :
-            prefs.On("ultimateEdition")?"U L T I M A T E    E D I T I O N":"B L A C K - T E A";
+        Activity.Text=SessionLabel();
+        var baseName=prefs.Pick("pcPreset");
+        var plan=PcPresets.Plans.Any(x=>x.Name==baseName)?baseName:"Custom";
+        Activity.ToolTip="Console profile and play style for this launch. Last PC preset — "+plan+
+            (prefs.Pro?"\nSeries X with RT shadows and 16× filtering outside Recovery.":"")+
+            (prefs.On("ultimateEdition")?"\nUltimate Edition":"");
 
         PolicyLabel.Text=(prefs.Overrides.ContainsKey("frame_rate")?"AUTO CAP":Preferences.Caps[prefs.Cap]+" FPS CAP");
         RenderSummary.Text=$"{prefs.Resolution}   /   {prefs.UpscaleLabel}   /   "+(prefs.FG>1?$"{(gpu.IsAmd && prefs.Generator=="xess"?"Up to ":"")}{prefs.FG}× FG":"FG off");
@@ -349,16 +360,16 @@ public partial class MainWindow : Window
             FilesInfo.Text="XeSS FG   /   Current AMD and NVIDIA runtime limit is 2x.";
         if((prefs.Generator=="xess" && prefs.FG>1 || prefs.ActualUpscaler=="xess") &&
             !Engine.Installed(prefs.Runtime,@"xess\libxess_fg.dll"))
-            FilesInfo.Text="Choose Install missing for XeSS.";
+            FilesInfo.Text="Choose Download from GitHub in Setup for XeSS.";
         if(prefs.FG>1 && prefs.ActualUpscaler=="off")
             FilesInfo.Text="Frame generation requires an upscaler. Select FSR or XeSS.";
-        ModeHint.Text=prefs.FocusIndex switch {
-            3=>gpu.IsAmd?"Ultra detail with high Radeon GI.":"Ultra detail with 8-sample reflections.",
-            4=>prefs.Schedule==2?"Recovery limits performance tuning.":"Prioritize speed and allow more texture memory.",
-            0=>prefs.Schedule==2?"Recovery uses standard shader bindings.":"Favor frame rate at your chosen resolution.",
-            2=>"Load detailed textures earlier as you travel.",
-            _=>"Keeps your current resolution and upscaling quality."
-        };
+        FullVram.IsChecked=prefs.On("fullVram");
+        FullVram.IsEnabled=prefs.Schedule!=2;
+        MemoryHint.Text=prefs.Schedule==2?"Recovery temporarily suspends extra VRAM use.":
+            prefs.FullVram?"Full mips and faster upgrades. May stutter on small GPUs.":"Use more memory to keep detailed textures available.";
+        ModeHint.Text=prefs.LowScene ? (prefs.Ultra?"Low scene with sharper surfaces and trees.":"Low scene • lighter shadows and reflections.") :
+            prefs.Pro && prefs.Schedule!=2 ? (prefs.ReducedRt?"Pro detail • reduced ray tracing.":"Pro detail • ray-traced sun and local shadows.") :
+            prefs.Ultra?"High scene detail and Ultra surface detail.":prefs.Best?"Detailed textures and adaptive GPU batches.":"Medium detail prioritizes frame rate.";
         QuickSummary();
         Subline.Text=RenderSummary.Text.Replace(prefs.Resolution,prefs.Resolution.Replace("x"," × "));
     }
@@ -649,7 +660,7 @@ public partial class MainWindow : Window
         Stop.Visibility=Elapsed.Visibility=Visibility.Visible;
         Stop.IsEnabled=true;
         StopText.Text=shaders?"Cancel prep":"Stop game";
-        Activity.Text=shaders?"P R E P A R I N G":"IN SESSION   /   "+prefs.FocusName.ToUpperInvariant();
+        Activity.Text=shaders?"P R E P A R I N G":"IN SESSION   /   "+SessionLabel();
         Headline.Text=shaders?"Preparing shaders":"Game running";
         Elapsed.Text="00:00:00";
         Status.Text=shaders?"Scanning for shaders…":"Starting the game…";

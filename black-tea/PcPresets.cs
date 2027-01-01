@@ -98,7 +98,7 @@ static class PcPresets
         var output=OutputIndex(m,ceiling);
         var next=p.Reset("upscaler","upscaler_mode","upscaler_sharpening","upscaler_sharpener","neural_rendering","neural_rendering_scale",
             "ray_reconstruction","frame_rate","frame_generator","frame_generation","reflex","texture_detail","frame_warp");
-        next=next.Focus(tier==4?3:p.Ultra?1:p.FocusIndex);
+        next=next.Focus(tier==4?3:p.Ultra?4:p.PlayId);
         next=next.SetOption("output",output<2?Outputs[output]:"").SetOption("pcPreset",plan.Name)
             .SetOption("alias","").SetOption("dlssInt8","").SetOption("dlssPreset","");
         foreach(var key in new[]{"cardBudget","streamBudget","keptMipsMb","dstorageCacheGb","mipBias","subrenderWorkers"})

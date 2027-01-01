@@ -47,14 +47,20 @@ partial record Preferences(string Game, string Runtime, string Source, int Mode,
     public int Materials { get; init; }
     public int Schedule { get; init; }
     public int RenderFocus { get; init; } = 1;
-    public static readonly string[] FocusNames = ["FPS", "Balanced", "Graphics", "ULTRA", "GIVE ME BEST"];
+    // Saved identifiers and historic report keys stay stable across upgrades.
+    internal static readonly int[] PlayOrder = [0,4,3];
+    public static readonly string[] FocusNames = ["FPS", "GIVE THE BEST", "ULTRA"];
+    internal int PlayId => FocusIndex is 0 or 3 ? FocusIndex : 4;
+    internal Preferences CurrentStyle() => Focus(PlayId);
     public int FocusRevision {get;init;}
     internal int FocusIndex => RenderFocus switch {3 when FocusRevision==0=>2, >=0 and <=4=>RenderFocus,_=>1};
     internal Preferences Focus(int index) => this with {RenderFocus=index,FocusRevision=1};
     internal bool Ultra => FocusIndex==3;
     internal bool Best => FocusIndex==4;
     [System.Text.Json.Serialization.JsonIgnore]
-    public string FocusName => FocusNames[FocusIndex];
+    public string FocusName => FocusIndex switch {
+        1=>"Balanced", 2=>"Graphics", _=>FocusNames[Array.IndexOf(PlayOrder,FocusIndex)]
+    };
     public int Cap { get; init; }
     public int Detail { get; init; }
     public int Sharpen { get; init; }
@@ -67,7 +73,7 @@ partial record Preferences(string Game, string Runtime, string Source, int Mode,
     public static readonly string[] Details = ["Auto","Full","−1 mip","−2 mips"];
     public static readonly string[] Sharpness = ["Preset","Off","10%","20%"];
     public Preferences SafeSettings() => this with {
-        RenderFocus=1, Schedule=2, Materials=0, Dred=true, Mfg=false, FG=1, Neural=false, Ray=false,
+        RenderFocus=4, Schedule=2, Materials=0, Dred=true, Mfg=false, FG=1, Neural=false, Ray=false,
         Mode=0, Size=Math.Min(Size,1), Detail=2, Boost=false, Cap=1, Sharpen=1
     };
     internal string PrepareMode=>FullPrep?"full":Pick("prepareMode","fast")=="balanced"?"balanced":"fast";
@@ -128,7 +134,11 @@ partial record Preferences(string Game, string Runtime, string Source, int Mode,
         "Series S" => "series-s", "Series X" or ProPreset => "series-x",
         _ => Ultra?"series-x":"series-s"
     };
-    internal int MaterialAf => Schedule==2 ? 0 : Pro ? 16 : Ultra ? 8 : FocusIndex==2 ? 4 : 0;
+    internal string SceneProfile(Gpu gpu) => ConsoleChoice=="Auto" ? "auto" :
+        Pro && Schedule!=2 ? "pro-rt" : Model(gpu);
+    internal bool LowScene => ConsoleChoice=="Series S" || ConsoleChoice=="Auto" && PlayId==0;
+    internal bool FullVram => On("fullVram") && Schedule!=2;
+    internal int MaterialAf => Schedule==2 ? 0 : Pro ? 16 : Ultra ? 8 : Best ? 4 : 0;
     // RC10 stored Off. Keep the scene available to GI and shadow queries.
     internal bool ReducedRt => Pick("sceneRt") is "Reduced" or "Off";
     internal bool UseRayReconstruction => Ray && !ReducedRt;
@@ -177,7 +187,7 @@ partial record Preferences(string Game, string Runtime, string Source, int Mode,
         var source = candidates.Select(Saves.Locate).FirstOrDefault(p => p!=null) ?? "";
         int size=Array.IndexOf(Sizes,resolution);
         var found = new Preferences(game,runtime,source,0,size<0 ? 0 : size,Math.Min(2,gpu.MaxGeneration))
-        {Cache=FindCache(runtime,cache), Mfg=mfg && Engine.Installed(runtime,Engine.MfgFile),
+        {RenderFocus=4, FocusRevision=1, Cache=FindCache(runtime,cache), Mfg=mfg && Engine.Installed(runtime,Engine.MfgFile),
          Neural=neural && Engine.Installed(runtime,Engine.NrFile)};
         // Preserve upgrades. Only new installations start from a PC preset.
         if(!File.Exists(config) &&
@@ -194,7 +204,7 @@ partial record Preferences(string Game, string Runtime, string Source, int Mode,
             {
                 if(p.Launch==null || p.Bindings==null || p.Overrides==null || p.LastProfile==null)return found;
                 if(!json.Contains("\"Share\"")) p=p with { Mfg=found.Mfg, Neural=found.Neural };
-                return p with { Schedule=p.Schedule==2?2:0, RenderFocus=p.FocusIndex, Cap=p.Cap is >=0 and <4?p.Cap:0,
+                return p with { Schedule=p.Schedule==2?2:0, RenderFocus=p.PlayId, FocusRevision=1, Cap=p.Cap is >=0 and <4?p.Cap:0,
                     Detail=p.Detail is >=0 and <4?p.Detail:0, Sharpen=p.Sharpen is >=0 and <4?p.Sharpen:0,
                     Materials=p.Materials is >=0 and <3?p.Materials:0, NrScale=p.NrScale is >=0 and <6?p.NrScale:0,
                     FG=Math.Clamp(p.FG,1,p.MaxFG(gpu)), Source=Directory.Exists(p.Source)?p.Source:source,
@@ -219,7 +229,7 @@ record RuntimeFiles(string Dlss,string Streamline,string? Mfg,Dictionary<string,
 
 static class Engine
 {
-    internal const string ReleaseVersion="0.8.5";
+    internal const string ReleaseVersion="0.8.6";
     public static string Bin => AppContext.BaseDirectory;
     public static string Core => Path.Combine(Bin,"black-tea-core.exe");
     public static bool Running => new[]{"vodka","black-tea-core","larp"}.Any(n =>
@@ -270,6 +280,7 @@ static class Engine
         [RrFile]="B49435AE346F227FEAFE7BBE937D88277EA0EE7323975EC06488F377FDB46CEE",
         [MfgFile]="9E2173A119684B0352F3390CD762905239FFCC23AD52B1011949700C5D1E8FA7"
     };
+    internal static string NrHash=>Optional[NrFile];
     internal static string? RuntimeRoot(string path) {
         string full=Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         foreach(string? root in new[]{full,Path.GetDirectoryName(full)}) {
@@ -387,7 +398,7 @@ static class Engine
                     return Path.Combine(root,subfolder);
             if(subfolder is "fsr" or "xess")
                 throw new IOException($"Install {subfolder.ToUpperInvariant()} in System & logs or select game TAAU with frame generation off. All matching runtime files must be in one folder.");
-            throw new IOException("Missing or incompatible graphics files. Use Install missing on the Play page or choose an existing runtime folder.\n\n"+string.Join("\n",files));
+            throw new IOException("Missing or incompatible graphics files. Choose Download from GitHub in Setup or choose an existing runtime folder.\n\n"+string.Join("\n",files));
         }
         var dlssFiles=new List<string>{@"dlss\nvngx_dlss.dll"};
         if(p.Neural && !shaders) dlssFiles.Add(NrFile);
@@ -451,7 +462,7 @@ static class Engine
         var dest=Path.Combine(Bin,rel);
         if (!Valid(dest,Required[rel]))
         {
-            if(File.Exists(dest)) throw new IOException("Use Install missing to repair Direct3D 12.");
+            if(File.Exists(dest)) throw new IOException("Use Download from GitHub to repair Direct3D 12.");
             var src=Path.Combine(Resolve("D3D12",[rel]),"D3D12Core.dll");
             Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
             var temp = dest + ".part-" + Guid.NewGuid().ToString("N");
@@ -602,17 +613,17 @@ static class Engine
                 env["BLACK_TEA_NATIVE_HDR"]="1";
                 env["LARP_SHARPEN_RCAS_TILE"]="1";
             }
-            if(p.Ultra) {
-                env["BLACK_TEA_ULTRA"]="1";
+            env["BLACK_TEA_SCENE_PROFILE"]=p.SceneProfile(gpu);
+            if(p.FullVram) {
+                // Keep DXGI pressure handling and emergency trimming intact.
+                env["BLACK_TEA_VRAM"]="full";
+                if(gpu.MiB>0) env["LARP_KEPT_MIPS_MB"]=Math.Clamp(gpu.MiB/10,256,2048).ToString(System.Globalization.CultureInfo.InvariantCulture);
                 env["LARP_TEXTURE_DETAIL"]="full";
-                // Do not carry a reduced draw distance from a low-end PC preset.
-                if(int.TryParse(p.Overrides.GetValueOrDefault("draw_scale")?.TrimEnd('%'),out int draw) && draw<100)
-                    env["LARP_DRAW_SCALE"]="1";
-                if(gpu.IsAmd)env["BLACK_TEA_RADEON"]="1";
-            }
-            if(p.On("rawReflections") || p.On("enhancedReflections"))
+            } else if(p.Ultra && p.Schedule!=2 && !p.LowScene) env["LARP_TEXTURE_DETAIL"]="full";
+            // Low scenes must not inherit an 8-sample Ultra pass from an older selection.
+            if(!p.LowScene && (p.On("rawReflections") || p.On("enhancedReflections")))
                 env["BLACK_TEA_REFLECTIONS"]="1";
-            if(p.On("rawReflections"))env["LARP_TITLE_DENOISERS"]="reflections";
+            if(!p.LowScene && p.On("rawReflections"))env["LARP_TITLE_DENOISERS"]="reflections";
         }
         PcPresets.LimitMemory(env,p,Machine.Read(gpu).RamMiB,Environment.ProcessorCount);
         env.Remove("TEA_DRIVE_CASE");
@@ -630,8 +641,9 @@ static class Engine
     }
 
     public static string Header(Preferences p,Gpu gpu) =>
-        $"BLACK-TEA {ReleaseVersion} | {gpu.Id} | {p.Model(gpu)} | {p.Resolution} | {p.UpscaleLabel} | PC {p.Pick("pcPreset","Custom")} | Profile {Profile.Fingerprint(p)} | FG {p.FG}{(p.FG>1 && p.Generator!="dlss"?" requested "+p.Generator:"")} | NR {(p.Neural?p.ModelPercent(gpu):0)} | Materials {Preferences.FixNames[p.Materials]} | RR {p.UseRayReconstruction} | MFG {p.Mfg} | {Preferences.Modes[p.Mode]} | {Preferences.Scheduling[p.Schedule]} | Cap {Preferences.Caps[p.Cap]} | Mip {p.Detail} | Sharp {p.Sharpen} | Boost {p.Boost} | DRED {p.Dred} | PreventTearing {p.NoTearing} | VSync {p.On("vsync")}"+(p.ReducedRt?" | Scene RT Reduced":"")+(p.EdgeControl(gpu)?" | FSR edges Gentle":"")+(p.On("rawReflections")?" | RAW reflections":p.On("enhancedReflections")?" | Enhanced reflections":" | Game reflections") + (p.Pick("materialVrs","Auto")=="Auto"?"":" | VRS "+p.Pick("materialVrs"))+
+        $"BLACK-TEA {ReleaseVersion} | {gpu.Id} | {p.Model(gpu)} | {p.Resolution} | {p.UpscaleLabel} | PC {p.Pick("pcPreset","Custom")} | Profile {Profile.Fingerprint(p)} | FG {p.FG}{(p.FG>1 && p.Generator!="dlss"?" requested "+p.Generator:"")} | NR {(p.Neural?p.ModelPercent(gpu):0)} | Materials {Preferences.FixNames[p.Materials]} | RR {p.UseRayReconstruction} | MFG {p.Mfg} | {Preferences.Modes[p.Mode]} | {Preferences.Scheduling[p.Schedule]} | Cap {Preferences.Caps[p.Cap]} | Mip {p.Detail} | Sharp {p.Sharpen} | Boost {p.Boost} | DRED {p.Dred} | PreventTearing {p.NoTearing} | VSync {p.On("vsync")}"+(p.ReducedRt?" | Scene RT Reduced":"")+(p.EdgeControl(gpu)?" | FSR edges Gentle":"")+(p.LowScene?" | Low reflections":p.On("rawReflections")?" | RAW reflections":p.On("enhancedReflections")?" | Enhanced reflections":" | Game reflections") + (p.Pick("materialVrs","Auto")=="Auto"?"":" | VRS "+p.Pick("materialVrs"))+
             (p.Pick("noiseGuard","Balanced")=="Balanced"?"":" | Noise "+p.Pick("noiseGuard"))+
+            (p.FullVram?" | VRAM Full":"")+
             (p.ConsoleChoice=="Auto"?"":" | Console "+p.ConsoleChoice)+
             (p.Pick("objectUploads","Auto")=="Auto"?"":" | Upload "+p.Pick("objectUploads"))+(p.FocusName=="Balanced"?"":" | Focus "+p.FocusName);
 }

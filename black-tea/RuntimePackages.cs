@@ -34,8 +34,10 @@ internal static class RuntimePackages
         if(p.Pick("dsInput")=="sdl")yield return "SDL3";
     }
 
+    internal static bool Ready(string root,string id)=>Engine.PackageReady(root,id,Catalog[id]);
+
     internal static string[] Missing(Preferences p,Gpu gpu,bool recommended,bool shaders=false) =>
-        Select(p,gpu,recommended,shaders).Where(id=>!Engine.PackageReady(p.Runtime,id,Catalog[id])).ToArray();
+        Select(p,gpu,recommended,shaders).Where(id=>!Ready(p.Runtime,id)).ToArray();
 
     static async Task Fetch(string url,string target,CancellationToken cancel)
     {

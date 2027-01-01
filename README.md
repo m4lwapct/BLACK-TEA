@@ -4,15 +4,16 @@
 
 A Windows x64 launcher and rendering fork for NVIDIA and experimental AMD Radeon systems. Import VODKA saves, preview picture settings and reuse compatible shader caches.
 
-**BLACK-TEA 0.8.5 · [Published Windows builds](https://github.com/m4lwapct/BLACK-TEA/releases)** · [Quick start](#start-playing) · [Migration](#moving-from-vodka) · [Build](#build-and-verify) · [Release notes](RELEASE_NOTES.md) · [Persian guide](README.fa.md)
+**BLACK-TEA 0.8.6 · [Published Windows builds](https://github.com/m4lwapct/BLACK-TEA/releases)** · [Quick start](#start-playing) · [Migration](#moving-from-vodka) · [Build](#build-and-verify) · [Release notes](RELEASE_NOTES.md) · [Persian guide](README.fa.md)
 
 ![BLACK-TEA launcher with example settings](docs/black-tea/play.png)
 
-### Console profiles in 0.8.5
+### Console profiles in 0.8.6
 
-- Choose **Auto**, **Series S**, **Series X** or **PS5 PRO+RT** under Launch → Quick settings → Console profile. Manual choices persist across changes to Play style and PC presets.
-- **PS5 PRO+RT** uses the Series X renderer with up to 16× anisotropic filtering on eligible surfaces. It keeps your Scene ray tracing setting. It requires the same Xbox files and does not run PlayStation builds or PSSR.
-- Graphics and Ultra improve texture filtering on angled surfaces. HDR noise reduction skips work on high-contrast edges. Texture transfers are batched and small buffers are separated under VRAM pressure.
+- **Launch → Quick settings → Console profile** now applies scene quality independently of output resolution. Series S keeps most effects Low and suspends Enhanced and RAW reflections. Series X increases surface detail. PS5 PRO+RT uses the Series X renderer with higher texture, lighting and shadow settings. It requires the same Xbox game files. Full Scene RT enables ray-traced sun and local shadows. Recovery uses Series X settings instead.
+- **Launch → Play style** offers FPS, GIVE THE BEST and ULTRA. Balanced and Graphics selections migrate to GIVE THE BEST. In Auto, FPS uses the low scene profile and ULTRA uses Series X. Manual console selection stays in effect across styles.
+- **Use more VRAM for textures** requests full mips, increases texture cache capacity and allows up to 40 texture upgrades per frame. It temporarily ignores custom card, streaming and cache limits. Windows memory pressure controls stay active. Leave this off if you experience stutter or memory pressure.
+- **Launch → Setup** offers Download from GitHub and Search PC. D3D12 comes from Microsoft NuGet. Local search checks common game libraries, Downloads and runtime folders. Review matching packages before copying. The DLSS 5 model must be supplied locally.
 
 ### Radeon crash investigation
 
@@ -77,7 +78,7 @@ The play log records cumulative native_mesh, native_vertex and native_compute bi
 | --- | --- |
 | Continue a save | **Play → Saves & cache → Import from VODKA** verifies the copy and backs up existing progress. |
 | Keep your preferred look | **Transfer settings** lets you review 18 supported choices before applying any. |
-| Select a render mode | Choose **FPS**, **Balanced**, **Graphics**, **ULTRA** or **GIVE ME BEST** on Launch. |
+| Select a render mode | Choose **FPS**, **GIVE THE BEST** or **ULTRA** on Launch. |
 | Check a stutter | **F9** shows base FPS and frame time. **Performance report** separates runs with live edits or detected faults. |
 
 This preview requires a compatible copy of the game. It includes no game files, saves or proprietary runtime packages. RTX is the primary target. GTX support is experimental and depends on device features. A previous game access violation remains under investigation. Back up your progress before trying a new build.
@@ -86,7 +87,7 @@ This preview requires a compatible copy of the game. It includes no game files, 
 
 1. Download **BLACK-TEA-Setup-x64.exe** from Releases. Compare its hash with **SHA256SUMS.txt** using `Get-FileHash .\BLACK-TEA-Setup-x64.exe` in PowerShell. Run Setup, review the download options and select **Install**. Choose **Open launcher** when ready. The portable alternative is **BLACK-TEA-<version>-Win64.zip**. Extract it to a new writable directory and run **BLACK-TEA.exe**. Both editions require Windows x64, an x86-64-v3 CPU, a compatible NVIDIA or AMD graphics driver, the Microsoft Visual C++ x64 runtime and the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0).
 2. Select **Game folder** and locate your own installation containing `game_scarlett_master.exe`.
-3. Choose **Install missing** on Play to check and install recommended graphics files. A prior VODKA install is optional. To reuse an existing installation, select **Use local runtimes**. Use **System & logs → Verify installation** to check the result.
+3. Choose **Download from GitHub** under **Launch → Setup** to check and install recommended graphics files. A prior VODKA install is optional. To reuse an existing installation, select **Use local runtimes**. Use **System & logs → Verify installation** to check the result.
 4. To continue from VODKA, close the game, confirm the save count and dates, then choose **Import from VODKA**. Use **Choose source** for another folder. Imports verify each file and back up existing saves. **Restore** returns to the previous snapshot. Only the supported title and default local account are accepted. Imports never write back to VODKA.
 5. Keep **Reuse VODKA / LARP** enabled to read compatible cached shaders and pipelines. Some entries may need rebuilding. Press **Play**. **Stop game** requests a normal close. If the game is unresponsive for eight seconds you can confirm a forced exit, which can lose unsaved progress.
 
@@ -108,17 +109,15 @@ Close games and offline preparation first. Use **Play → Saves & cache → Revi
 
 ## Render modes
 
-Launch manages the console profile automatically. Changes take effect on the next launch. Changing the mode keeps the output resolution, upscaler, generation and frame cap.
+Changes take effect on the next launch. Each style preserves your output size, upscaler, frame generation and cap.
 
-| Priority | Effect during this session |
+| Play style | Effect during this session |
 | --- | --- |
-| FPS | Prepare shader bindings once per layout and start translating busy command lists early. Keep the requested render scale. |
-| Balanced | Use standard scheduling and the selected graphics profile. This is the default. |
-| Graphics | Prepare texture uploads earlier and allow an extra reader on systems with 16 or more threads. |
-| ULTRA | Use full textures and higher reflection, water, tree and texture settings for this session. Radeon uses High for global illumination. |
-| GIVE ME BEST | Prepare shader bindings, adapt translation batches to pending work, prepare textures earlier and relax the extra VRAM reserve. The driver budget and emergency limits still apply. |
+| FPS | Auto uses Low quality. Manual X and Pro keep more detail. Busy command lists start translating early. |
+| GIVE THE BEST | Adaptive command batches, earlier texture preparation and a smaller extra VRAM reserve. |
+| ULTRA | Higher surface and tree detail within the chosen profile. Pro adds higher volumetric lighting and more high-detail vehicles. |
 
-**Play → Reflections** offers Game, Enhanced and RAW. Enhanced requests Ultra reflection, mirror and water quality, eight screen-space samples and 2048 × 1024 water with SSR. RAW also skips the spatial reflection filter and retains temporal history. The water texture size and the ray tracing grid are separate. A higher water quality value supplied by the game is preserved. Higher settings can cost GPU time. Game removes these launch overrides.
+**Launch → Setup → Reflections** offers Game, Enhanced and RAW. Game follows the scene profile. Enhanced requests Ultra mirrors, eight screen-space samples and 2048 × 1024 water with SSR. RAW also skips spatial filtering. Series S and Auto FPS temporarily suspend these overrides. The selection returns when you leave the Low profile.
 
 ### Frame generation
 
@@ -130,7 +129,7 @@ Every mode now groups dirty memory pages by 2 MiB region. Each update records th
 
 [Telegram channel](https://t.me/blacktea_vi)
 
-The old Ultra priority migrates to Graphics. Applying the Ultra PC preset selects the new ULTRA mode. The default background worker defers sparse texture heap compaction when it has cached textures and enough room for the full streaming reserve. This applies only to budgets of at least 10 GiB with no active streaming pressure or DLSS transition. The existing hard limits remain in effect. The card memory log records cumulative deferred scan attempts (deferred_scans) and actual texture reuses (kept_reuse).
+Applying the Ultra PC preset selects the new ULTRA mode. The default background worker defers sparse texture heap compaction when it has cached textures and enough room for the full streaming reserve. This applies only to budgets of at least 10 GiB with no active streaming pressure or DLSS transition. The existing hard limits remain in effect. The card memory log records cumulative deferred scan attempts (deferred_scans) and actual texture reuses (kept_reuse).
 
 Stability keeps Standard and Recovery. Previous Fast and Adaptive scheduler selections migrate to Standard. Recovery remains opt-in. The performance report lists priorities separately for comparable launch profiles. RC 4 and later count individual frame intervals with at least 5,000 draws. FPS uses counted frames divided by the sum of those frame times. Slow frames take at least 40 ms and severe frames at least 65 ms. RC 3 and earlier use approximate five-second windows selected from one-second draw snapshots. Treat comparisons across these methods as estimates. A draw count cannot guarantee that two scenes cost the same. Actual gains require a comparable gameplay run.
 

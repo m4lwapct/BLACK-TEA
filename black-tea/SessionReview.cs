@@ -56,7 +56,7 @@ record SessionReview(string Name, Report? Stats, List<double> History, bool Devi
                     || line.StartsWith("BLACK-TEA 0.8.1 ",StringComparison.Ordinal)
                     || line.StartsWith("BLACK-TEA 0.8.0 ",StringComparison.Ordinal)
                     || Regex.IsMatch(line,@"^BLACK-TEA 0\.7\.0-rc\.(?:[3-9]|1\d|2\d) ")) && mode.Groups[1].Value=="Stable"
-                    ?(line.EndsWith(" | Focus GIVE ME BEST")?"GIVE ME BEST":line.EndsWith(" | Focus ULTRA")?"ULTRA":line.EndsWith(" | Focus FPS")?"FPS":line.EndsWith(" | Focus Graphics")?"Graphics":line.EndsWith(" | Focus Ultra")?"Ultra":"Balanced")
+                    ?(line.EndsWith(" | Focus GIVE THE BEST")?"GIVE THE BEST":line.EndsWith(" | Focus GIVE ME BEST")?"GIVE ME BEST":line.EndsWith(" | Focus ULTRA")?"ULTRA":line.EndsWith(" | Focus FPS")?"FPS":line.EndsWith(" | Focus Graphics")?"Graphics":line.EndsWith(" | Focus Ultra")?"Ultra":"Balanced")
                     :mode.Groups[1].Value;
             if(line.StartsWith("BLACK-TEA ") && line.Contains(" | MFG True | "))
                 plugin=line.Contains(" | FG 1 | ")?"MFG selected, FG off":"MFG load unconfirmed";

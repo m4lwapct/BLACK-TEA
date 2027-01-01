@@ -22,6 +22,7 @@
 //! at the launch by its environment variable and is in neither the file nor
 //! the menu (`larp_game::settings::Setting::at_launch`).
 
+mod console_profile;
 mod file;
 mod menu;
 
@@ -564,7 +565,10 @@ pub fn load(path: PathBuf) {
         }
     };
     let file = file::File::parse(&text);
-    let opts = options(&path, &file);
+    let mut opts = options(&path, &file);
+    if let Ok(profile) = std::env::var("BLACK_TEA_SCENE_PROFILE") {
+        console_profile::apply(&mut opts, &profile);
+    }
     for o in &opts {
         ours(o.def.target, o.written());
         if o.def.key == "frame_rate" {
