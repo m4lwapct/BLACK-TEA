@@ -51,10 +51,12 @@ partial record Preferences(string Game, string Runtime, string Source, int Mode,
     internal static readonly int[] PlayOrder = [0,4,3];
     public static readonly string[] FocusNames = ["FPS", "GIVE THE BEST", "ULTRA"];
     internal int PlayId => FocusIndex is 0 or 3 ? FocusIndex : 4;
-    internal Preferences CurrentStyle() => Focus(PlayId);
+    // Revision 1 profiles can carry a previous PC preset or a saved 150% multiplier.
+    // Migrate once, then retain explicit manual edits until a new preset is picked.
+    internal Preferences CurrentStyle() => FocusRevision < 2 ? Focus(PlayId) : this;
     public int FocusRevision {get;init;}
     internal int FocusIndex => RenderFocus switch {3 when FocusRevision==0=>2, >=0 and <=4=>RenderFocus,_=>1};
-    internal Preferences Focus(int index) => this with {RenderFocus=index,FocusRevision=1};
+    internal Preferences Focus(int index) => Reset("draw_scale") with {RenderFocus=index,FocusRevision=2};
     internal bool Ultra => FocusIndex==3;
     internal bool Best => FocusIndex==4;
     [System.Text.Json.Serialization.JsonIgnore]
@@ -187,7 +189,7 @@ partial record Preferences(string Game, string Runtime, string Source, int Mode,
         var source = candidates.Select(Saves.Locate).FirstOrDefault(p => p!=null) ?? "";
         int size=Array.IndexOf(Sizes,resolution);
         var found = new Preferences(game,runtime,source,0,size<0 ? 0 : size,Math.Min(2,gpu.MaxGeneration))
-        {RenderFocus=4, FocusRevision=1, Cache=FindCache(runtime,cache), Mfg=mfg && Engine.Installed(runtime,Engine.MfgFile),
+        {RenderFocus=4, FocusRevision=2, Cache=FindCache(runtime,cache), Mfg=mfg && Engine.Installed(runtime,Engine.MfgFile),
          Neural=neural && Engine.Installed(runtime,Engine.NrFile)};
         // Preserve upgrades. Only new installations start from a PC preset.
         if(!File.Exists(config) &&
@@ -204,7 +206,7 @@ partial record Preferences(string Game, string Runtime, string Source, int Mode,
             {
                 if(p.Launch==null || p.Bindings==null || p.Overrides==null || p.LastProfile==null)return found;
                 if(!json.Contains("\"Share\"")) p=p with { Mfg=found.Mfg, Neural=found.Neural };
-                return p with { Schedule=p.Schedule==2?2:0, RenderFocus=p.PlayId, FocusRevision=1, Cap=p.Cap is >=0 and <4?p.Cap:0,
+                return p with { Schedule=p.Schedule==2?2:0, RenderFocus=p.PlayId, FocusRevision=Math.Max(1,p.FocusRevision), Cap=p.Cap is >=0 and <4?p.Cap:0,
                     Detail=p.Detail is >=0 and <4?p.Detail:0, Sharpen=p.Sharpen is >=0 and <4?p.Sharpen:0,
                     Materials=p.Materials is >=0 and <3?p.Materials:0, NrScale=p.NrScale is >=0 and <6?p.NrScale:0,
                     FG=Math.Clamp(p.FG,1,p.MaxFG(gpu)), Source=Directory.Exists(p.Source)?p.Source:source,
@@ -229,7 +231,7 @@ record RuntimeFiles(string Dlss,string Streamline,string? Mfg,Dictionary<string,
 
 static class Engine
 {
-    internal const string ReleaseVersion="0.8.6";
+    internal const string ReleaseVersion="0.8.7";
     public static string Bin => AppContext.BaseDirectory;
     public static string Core => Path.Combine(Bin,"black-tea-core.exe");
     public static bool Running => new[]{"vodka","black-tea-core","larp"}.Any(n =>
@@ -620,10 +622,10 @@ static class Engine
                 if(gpu.MiB>0) env["LARP_KEPT_MIPS_MB"]=Math.Clamp(gpu.MiB/10,256,2048).ToString(System.Globalization.CultureInfo.InvariantCulture);
                 env["LARP_TEXTURE_DETAIL"]="full";
             } else if(p.Ultra && p.Schedule!=2 && !p.LowScene) env["LARP_TEXTURE_DETAIL"]="full";
-            // Low scenes must not inherit an 8-sample Ultra pass from an older selection.
-            if(!p.LowScene && (p.On("rawReflections") || p.On("enhancedReflections")))
-                env["BLACK_TEA_REFLECTIONS"]="1";
-            if(!p.LowScene && p.On("rawReflections"))env["LARP_TITLE_DENOISERS"]="reflections";
+            // Each scene has its own Game and Enhanced budgets. RAW requests
+            // the enhanced sampling pattern with the spatial filter bypassed.
+            if(p.ReflectionMode!="Game")env["BLACK_TEA_REFLECTIONS"]=p.ReflectionMode.ToLowerInvariant();
+            if(p.ReflectionMode=="RAW")env["LARP_TITLE_DENOISERS"]="reflections";
         }
         PcPresets.LimitMemory(env,p,Machine.Read(gpu).RamMiB,Environment.ProcessorCount);
         env.Remove("TEA_DRIVE_CASE");
@@ -641,7 +643,7 @@ static class Engine
     }
 
     public static string Header(Preferences p,Gpu gpu) =>
-        $"BLACK-TEA {ReleaseVersion} | {gpu.Id} | {p.Model(gpu)} | {p.Resolution} | {p.UpscaleLabel} | PC {p.Pick("pcPreset","Custom")} | Profile {Profile.Fingerprint(p)} | FG {p.FG}{(p.FG>1 && p.Generator!="dlss"?" requested "+p.Generator:"")} | NR {(p.Neural?p.ModelPercent(gpu):0)} | Materials {Preferences.FixNames[p.Materials]} | RR {p.UseRayReconstruction} | MFG {p.Mfg} | {Preferences.Modes[p.Mode]} | {Preferences.Scheduling[p.Schedule]} | Cap {Preferences.Caps[p.Cap]} | Mip {p.Detail} | Sharp {p.Sharpen} | Boost {p.Boost} | DRED {p.Dred} | PreventTearing {p.NoTearing} | VSync {p.On("vsync")}"+(p.ReducedRt?" | Scene RT Reduced":"")+(p.EdgeControl(gpu)?" | FSR edges Gentle":"")+(p.LowScene?" | Low reflections":p.On("rawReflections")?" | RAW reflections":p.On("enhancedReflections")?" | Enhanced reflections":" | Game reflections") + (p.Pick("materialVrs","Auto")=="Auto"?"":" | VRS "+p.Pick("materialVrs"))+
+        $"BLACK-TEA {ReleaseVersion} | {gpu.Id} | {p.Model(gpu)} | {p.Resolution} | {p.UpscaleLabel} | PC {p.Pick("pcPreset","Custom")} | Profile {Profile.Fingerprint(p)} | FG {p.FG}{(p.FG>1 && p.Generator!="dlss"?" requested "+p.Generator:"")} | NR {(p.Neural?p.ModelPercent(gpu):0)} | Materials {Preferences.FixNames[p.Materials]} | RR {p.UseRayReconstruction} | MFG {p.Mfg} | {Preferences.Modes[p.Mode]} | {Preferences.Scheduling[p.Schedule]} | Cap {Preferences.Caps[p.Cap]} | Mip {p.Detail} | Sharp {p.Sharpen} | Boost {p.Boost} | DRED {p.Dred} | PreventTearing {p.NoTearing} | VSync {p.On("vsync")}"+(p.ReducedRt?" | Scene RT Reduced":"")+(p.EdgeControl(gpu)?" | FSR edges Gentle":"")+(p.On("rawReflections")?" | RAW reflections":p.On("enhancedReflections")?" | Enhanced reflections":" | Game reflections") + (p.Pick("materialVrs","Auto")=="Auto"?"":" | VRS "+p.Pick("materialVrs"))+
             (p.Pick("noiseGuard","Balanced")=="Balanced"?"":" | Noise "+p.Pick("noiseGuard"))+
             (p.FullVram?" | VRAM Full":"")+
             (p.ConsoleChoice=="Auto"?"":" | Console "+p.ConsoleChoice)+

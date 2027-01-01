@@ -54,9 +54,9 @@ public partial class MainWindow
             Label(plan.Name,21,current?Gold:Brushes.White,true);
             Label(plan.Target+" VRAM",13,Muted);
             Label(PcPresets.Outputs[plan.Output]+"  ·  "+Preferences.Caps[plan.Cap]+" FPS",12,Muted);
-            Label(i==pick.Tier?"RECOMMENDED":current?"SELECTED":plan.Summary,11,accent,true);
+            Label(i==pick.Tier?"RECOMMENDED":current?"SELECTED":"",11,accent,true);
             var card=new Button{Content=content,Margin=new Thickness(5,0,5,0),Padding=new Thickness(8),
-                Background=current?new SolidColorBrush(Color.FromRgb(72,21,27)):new SolidColorBrush(Color.FromRgb(32,40,68))};
+                Background=current?new SolidColorBrush(Color.FromRgb(72,21,27)):new SolidColorBrush(Color.FromRgb(40,37,40))};
             System.Windows.Automation.AutomationProperties.SetName(card,"Preview "+plan.Name);
             card.Click+=(_,_)=>{previewTier=index;ShowPresets();};
             PcCards.Children.Add(card);
@@ -68,8 +68,7 @@ public partial class MainWindow
         var next=PreviewSettings();
         PlanTitle.Text=preset.Name+"   /   Launch preview";
         PlanDetails.Text=$"{next.Resolution}   ·   {next.UpscaleLabel}   ·   {Preferences.Caps[next.Cap]} FPS base cap\n"+
-            $"Textures {Preferences.Details[next.Detail]}   ·   Draw distance {preset.Draw}\n"+
-            $"Crowds {preset.Population}   ·   Traffic {preset.Population}   ·   {Preferences.Scheduling[next.Schedule]} scheduling";
+            $"{Preferences.Scheduling[next.Schedule]} scheduling";
         PlanCaution.Text=gpu.IsAmd?(next.ActualUpscaler=="fsr"?"Radeon preview · FSR ready. Check base FPS before enabling 2× FG.":"Radeon preview · Game TAAU. Install FSR in System & logs for optional upscaling."):
             gpu.IsGtx?"Experimental GTX support. Missing DXR 1.1 can cause incomplete lighting.":
             NativeAA.IsChecked==true?"Native rendering can lower FPS and increase VRAM use.":

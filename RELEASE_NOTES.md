@@ -1,3 +1,16 @@
+## BLACK-TEA 0.8.7 · Windows x64
+
+[Windows installer](https://github.com/m4lwapct/BLACK-TEA/releases/download/v0.8.7/BLACK-TEA-Setup-x64.exe) · [Portable ZIP](https://github.com/m4lwapct/BLACK-TEA/releases/download/v0.8.7/BLACK-TEA-0.8.7-Win64.zip) · [Source](https://github.com/m4lwapct/BLACK-TEA/releases/download/v0.8.7/BLACK-TEA-0.8.7-Source.zip) · [SHA256 checksums](https://github.com/m4lwapct/BLACK-TEA/releases/download/v0.8.7/SHA256SUMS.txt)
+
+- The red home screen puts play style, console profile and reflections next to one another. Launch options and game folder are in the bottom bar.
+- Series S and Auto when running Series S now keep the game's shadow and ray-tracing structure settings. This addresses a potential cause of shadows disappearing on moving objects.
+- All PC presets, play styles and console profiles start at **100% draw distance**. The old distance multiplier is gone. After upgrading, reapply a custom distance in World & effects if desired. Picking another preset resets it to 100%.
+- Profiles vary surface detail, lighting, foliage, water and reflections. Enhanced and RAW are available across profiles. RAW can introduce noise.
+
+Verified with automated settings and launcher tests. Shadow behavior in motion still needs in-game confirmation.
+
+Game files and optional graphics runtimes are separate. Radeon support remains experimental.
+
 ## BLACK-TEA 0.8.6 · Windows x64
 
 [Windows installer](https://github.com/m4lwapct/BLACK-TEA/releases/download/v0.8.6/BLACK-TEA-Setup-x64.exe) · [Portable ZIP](https://github.com/m4lwapct/BLACK-TEA/releases/download/v0.8.6/BLACK-TEA-0.8.6-Win64.zip) · [SHA256 checksums](https://github.com/m4lwapct/BLACK-TEA/releases/download/v0.8.6/SHA256SUMS.txt)

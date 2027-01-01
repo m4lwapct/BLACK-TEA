@@ -4,18 +4,18 @@ using System.Text.RegularExpressions;
 
 namespace BlackTea;
 
-record PcPlan(string Name,string Target,int Output,int Mode,int Cap,int Mips,string Draw,string Population,string Summary);
+record PcPlan(string Name,string Target,int Output,int Mode,int Cap,int Mips,string Population);
 record Recommendation(int Tier,string Reason);
 
 static class PcPresets
 {
     internal static readonly string[] Outputs=["1280x720","1664x936","1920x1080","2560x1440","3840x2160"];
     internal static readonly PcPlan[] Plans=[
-        new("Minimum","4–6 GB",0,1,2,3,"60%","50%","Smallest working set"),
-        new("Light","6–8 GB",1,1,1,2,"80%","65%","Lower city load"),
-        new("Balanced","8–12 GB",2,0,0,2,"90%","85%","Smooth movement"),
-        new("High","12–16 GB",3,0,0,1,"100%","100%","Full textures"),
-        new("Ultra","16+ GB",4,3,0,1,"100%","100%","Highest detail")
+        new("Minimum","4–6 GB",0,1,2,3,"50%"),
+        new("Light","6–8 GB",1,1,1,2,"65%"),
+        new("Balanced","8–12 GB",2,0,0,2,"85%"),
+        new("High","12–16 GB",3,0,0,1,"100%"),
+        new("Ultra","16+ GB",4,3,0,1,"100%")
     ];
 
     // VRAM is a ceiling. Lower a tier for entry chips, older laptops and
@@ -105,7 +105,6 @@ static class PcPresets
             next=next.SetOption(key,"");
         next=next with {Size=Math.Max(0,output-2),Mode=plan.Mode,Cap=plan.Cap,Detail=plan.Mips,Sharpen=tier<2?3:2,
             Materials=0,Schedule=p.Schedule==3?3:0,Boost=false,Neural=false,Ray=false,Mfg=false,FG=1,NrScale=0};
-        next=Profile.WithValue(next,"draw_scale",plan.Draw);
         next=Profile.WithValue(next,"crowd_density",plan.Population);
         next=Profile.WithValue(next,"traffic_density",plan.Population);
         next=Profile.WithValue(next,"frame_warp","off");

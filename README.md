@@ -4,14 +4,16 @@
 
 A Windows x64 launcher and rendering fork for NVIDIA and experimental AMD Radeon systems. Import VODKA saves, preview picture settings and reuse compatible shader caches.
 
-**BLACK-TEA 0.8.6 · [Published Windows builds](https://github.com/m4lwapct/BLACK-TEA/releases)** · [Quick start](#start-playing) · [Migration](#moving-from-vodka) · [Build](#build-and-verify) · [Release notes](RELEASE_NOTES.md) · [Persian guide](README.fa.md)
+**BLACK-TEA 0.8.7 · [Published Windows builds](https://github.com/m4lwapct/BLACK-TEA/releases)** · [Quick start](#start-playing) · [Migration](#moving-from-vodka) · [Build](#build-and-verify) · [Release notes](RELEASE_NOTES.md) · [Persian guide](README.fa.md)
 
 ![BLACK-TEA launcher with example settings](docs/black-tea/play.png)
 
-### Console profiles in 0.8.6
+### Console profiles in 0.8.7
 
-- **Launch → Quick settings → Console profile** now applies scene quality independently of output resolution. Series S keeps most effects Low and suspends Enhanced and RAW reflections. Series X increases surface detail. PS5 PRO+RT uses the Series X renderer with higher texture, lighting and shadow settings. It requires the same Xbox game files. Full Scene RT enables ray-traced sun and local shadows. Recovery uses Series X settings instead.
-- **Launch → Play style** offers FPS, GIVE THE BEST and ULTRA. Balanced and Graphics selections migrate to GIVE THE BEST. In Auto, FPS uses the low scene profile and ULTRA uses Series X. Manual console selection stays in effect across styles.
+- Choose a console profile, play style and reflection mode directly from Home. PC presets, console profiles and play styles start at 100% draw distance. Upgrading resets the previous scale once. To customize the distance, use World & effects or F10 after choosing a preset. Series S retains the game’s shadow settings.
+- Enhanced doubles screen-space samples and both dimensions of water reflections within each preset, including Series S. RAW uses the same higher sampling and skips the spatial filter. This can cause noise or artifacts.
+- Choose Launch options for the full settings panel, or DLLs & setup to manage runtimes. Press Esc to return home. The Telegram invitation is available through Community.
+- PS5 PRO+RT uses the Series X renderer. Reduced RT skips its ray-traced shadow overrides. Recovery uses Series X instead.
 - **Use more VRAM for textures** requests full mips, increases texture cache capacity and allows up to 40 texture upgrades per frame. It temporarily ignores custom card, streaming and cache limits. Windows memory pressure controls stay active. Leave this off if you experience stutter or memory pressure.
 - **Launch → Setup** offers Download from GitHub and Search PC. D3D12 comes from Microsoft NuGet. Local search checks common game libraries, Downloads and runtime folders. Review matching packages before copying. The DLSS 5 model must be supplied locally.
 
@@ -117,7 +119,7 @@ Changes take effect on the next launch. Each style preserves your output size, u
 | GIVE THE BEST | Adaptive command batches, earlier texture preparation and a smaller extra VRAM reserve. |
 | ULTRA | Higher surface and tree detail within the chosen profile. Pro adds higher volumetric lighting and more high-detail vehicles. |
 
-**Launch → Setup → Reflections** offers Game, Enhanced and RAW. Game follows the scene profile. Enhanced requests Ultra mirrors, eight screen-space samples and 2048 × 1024 water with SSR. RAW also skips spatial filtering. Series S and Auto FPS temporarily suspend these overrides. The selection returns when you leave the Low profile.
+**Home → Reflections** offers Game, Enhanced and RAW. Game follows the scene profile. Enhanced doubles the screen-space samples and water reflection dimensions for the chosen scene. RAW applies the same increase and skips spatial filtering.
 
 ### Frame generation
 
@@ -173,16 +175,16 @@ Open **PC presets** in the top bar. Select a card to preview the actual output a
 
 | Preset | Approximate VRAM | Maximum output | Base FPS cap | Texture detail | Draw distance | Crowds and traffic |
 | --- | --- | --- | --- | --- | --- | --- |
-| Minimum | 4–6 GB | 1280 × 720 | 30 | −2 mips | 60% | 50% |
-| Light | 6–8 GB | 1664 × 936 | 40 | −1 mip | 80% | 65% |
-| Balanced | 8–12 GB | 1920 × 1080 | 60 | −1 mip | 90% | 85% |
+| Minimum | 4–6 GB | 1280 × 720 | 30 | −2 mips | 100% | 50% |
+| Light | 6–8 GB | 1664 × 936 | 40 | −1 mip | 100% | 65% |
+| Balanced | 8–12 GB | 1920 × 1080 | 60 | −1 mip | 100% | 85% |
 | High | 12–16 GB | 2560 × 1440 | 60 | Full | 100% | 100% |
 | Ultra | 16+ GB | 3840 × 2160 | 60 | Full | 100% | 100% |
 
 These are starting points. Actual frame rates and memory requirements depend on the scene, game build and driver. Lower tiers reduce working memory and compilation concurrency, which can extend warm-up. Crowd and traffic controls target game build 1.0.2.1. The lowest tier does not guarantee that a 4 GB card can run the game.
 
 * **Auto tune** considers the detected RTX family, dedicated memory, system RAM and logical CPUs. If the last session matches the GPU and has at least six busy intervals, it can suggest one tier lower for sustained memory pressure or median FPS below 28. It never changes settings during play.
-* The render mode determines the underlying console profile. The output preview respects display limits.
+* In Auto, play style determines the underlying console profile. The output preview respects display limits.
 * **Upscaling** uses DLSS on RTX when the model is present and verified FSR on Radeon when installed. Other configurations start with game TAAU. Reapply the preset after adding a runtime. Each preset starts with frame generation, DLSS 5 Neural Rendering, MFG and Ray Reconstruction off. It resets custom memory limits and model overrides. Save paths, controls and shader caches remain unchanged.
 * **System & logs → Verify installation** checks runtime files and the graphics device. The native build requires an x86-64-v3 CPU including AVX2, Direct3D 12 feature level 12.0, enhanced barriers, Shader Model 6.6, Resource Binding Tier 3 and 32-lane waves. The check reports DXR 1.1 support separately. A preset cannot add missing device features.
 

@@ -35,9 +35,7 @@ public partial class MainWindow
     {
         QuickConsole.ItemsSource=prefs.Ultra?AutoX:AutoS;
         QuickConsole.SelectedIndex=Array.IndexOf(Preferences.ConsoleChoices,prefs.ConsoleChoice);
-        ConsoleRow.ToolTip=prefs.Pro
-            ? "Ultra textures, RT sun and local shadows and 16× filtering. Recovery uses the Series X profile. Reduced RT keeps the lighter shadow path."
-            : "Auto scales scene quality with Play style. Series S keeps most settings Low, even on Ultra. Series X ranges from Medium to High with extra texture detail.";
+        ConsoleRow.ToolTip="Auto follows Play style. A manual choice stays selected across styles.";
         QuickNrRow.Visibility=QuickPassRow.Visibility=gpu.IsRtx?Visibility.Visible:Visibility.Collapsed;
         QuickVrsRow.Visibility=QuickNoiseRow.Visibility=gpu.IsRtx || gpu.NativeRadeon
             ?Visibility.Visible:Visibility.Collapsed;
@@ -89,8 +87,8 @@ public partial class MainWindow
             prefs=next;
             BuildSettings();
             Set(next);
-            if(box==QuickConsole && next.Pro)
-                Status.Text=next.Schedule==2?"Recovery uses the Series X profile without the Pro enhancements.":"PS5 PRO+RT uses Series X with 16× filtering. Full Scene RT enables the RT shadow preset.";
+            if(box==QuickConsole && next.Pro && next.Schedule==2)
+                Status.Text="Recovery uses the Series X profile.";
             else if(box==QuickConsole && next.Model(gpu)=="series-s" && next.Overrides.GetValueOrDefault("upscaler_mode")=="native")
                 Status.Text="Series S native requires DLSS at a supported resolution up to 1440p. Unsupported modes fall back to Quality.";
         });
@@ -119,13 +117,7 @@ public partial class MainWindow
             "balanced"=>"Warm pipelines and reuse previous compute checks.",
             _=>"Translate shaders only. Some pipelines build in play."
         };
-        Reflections.IsEnabled=!prefs.LowScene;
-        ReflectionHelp.Text=prefs.LowScene?"Low reflections active. Enhanced and RAW are saved for other profiles.":prefs.ReflectionMode switch {
-            "RAW"=>"Enhanced detail without spatial filtering. Noise may be visible on moving surfaces.",
-            "Enhanced"=>"Ultra mirrors, 8 samples and 2048 × 1024 water with filtering. Restart required.",
-            _=>"Use the selected scene profile and standard reflection filtering."
-        };
-        ReflectionHelp.ToolTip="Restart to apply. Enhanced requests higher-quality mirrors and water with spatial filtering. RAW removes that filter. Water reflection resolution and the ray grid are separate. Higher settings can cost GPU time.";
+        Reflections.IsEnabled=true;
         string[] labels=RuntimePackages.Select(prefs,gpu,true).ToArray();
         if(configHome!=Preferences.Home || packageKey==null)PackageSummary.Text=string.Join(" · ",labels);
         PackageSummary.ToolTip="Download missing packages from GitHub. Microsoft D3D12 comes from NuGet. "+string.Join(" · ",labels);

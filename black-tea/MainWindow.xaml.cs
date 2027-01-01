@@ -63,7 +63,6 @@ public partial class MainWindow : Window
             Closed+=(_,_)=>StopMemory();
         }
         if(settingsHome==null){
-            Loaded+=(_,_)=>InviteOnce(true);
             Portrait.IsVisibleChanged+=(_,_)=>UpdatePortrait();
             Activated+=(_,_)=>UpdatePortrait();
             Deactivated+=(_,_)=>Portrait.AllowMotion(false);
@@ -73,9 +72,11 @@ public partial class MainWindow : Window
         JoinInvite.MouseEnter+=(_,_)=>Fly(true);
         JoinInvite.MouseLeave+=(_,_)=>Fly(false);
         Hardware.ToolTip="Run Verify installation in System & logs to check D3D12 support.";
+        BuildHome();
         BuildSettings();
         SyncFeatures();
         RefreshData();
+        OpenHome();
         Closing+=(_,e)=>{if(busy){e.Cancel=true; Status.Text="Stop the game or wait for the operation to finish first.";}};
     }
 
@@ -270,7 +271,7 @@ public partial class MainWindow : Window
     {
         InviteShade.Visibility=Visibility.Collapsed;
         Workspace.IsEnabled=true;
-        Portrait.Focus();
+        if(Landing.Visibility==Visibility.Visible)LaunchNow.Focus();else Portrait.Focus();
         UpdatePortrait();
     }
     void DismissInvite_Click(object sender,RoutedEventArgs e)=>DismissInvite();
@@ -306,11 +307,6 @@ public partial class MainWindow : Window
                 button.Style=(Style)FindResource("PlayMode");
                 button.FontSize=13.5;
                 button.Tag=index switch { 0=>"\uE945",1=>"\uE9D2",_=>"\uE734" };
-                button.ToolTip=index switch {
-                    0=>"Favor frame rate",
-                    1=>"Detail and fast batches",
-                    _=>"Highest profile detail"
-                };
             }
             button.Checked+=(_,_)=>Guard(()=>{change(index); Describe(); prefs.Store(configHome);});
             panel.Children.Add(button);
@@ -332,7 +328,6 @@ public partial class MainWindow : Window
         var baseName=prefs.Pick("pcPreset");
         var plan=PcPresets.Plans.Any(x=>x.Name==baseName)?baseName:"Custom";
         Activity.ToolTip="Console profile and play style for this launch. Last PC preset — "+plan+
-            (prefs.Pro?"\nSeries X with RT shadows and 16× filtering outside Recovery.":"")+
             (prefs.On("ultimateEdition")?"\nUltimate Edition":"");
 
         PolicyLabel.Text=(prefs.Overrides.ContainsKey("frame_rate")?"AUTO CAP":Preferences.Caps[prefs.Cap]+" FPS CAP");
@@ -367,10 +362,8 @@ public partial class MainWindow : Window
         FullVram.IsEnabled=prefs.Schedule!=2;
         MemoryHint.Text=prefs.Schedule==2?"Recovery temporarily suspends extra VRAM use.":
             prefs.FullVram?"Full mips and faster upgrades. May stutter on small GPUs.":"Use more memory to keep detailed textures available.";
-        ModeHint.Text=prefs.LowScene ? (prefs.Ultra?"Low scene with sharper surfaces and trees.":"Low scene • lighter shadows and reflections.") :
-            prefs.Pro && prefs.Schedule!=2 ? (prefs.ReducedRt?"Pro detail • reduced ray tracing.":"Pro detail • ray-traced sun and local shadows.") :
-            prefs.Ultra?"High scene detail and Ultra surface detail.":prefs.Best?"Detailed textures and adaptive GPU batches.":"Medium detail prioritizes frame rate.";
         QuickSummary();
+        UpdateHome();
         Subline.Text=RenderSummary.Text.Replace(prefs.Resolution,prefs.Resolution.Replace("x"," × "));
     }
     record SaveStatus(Snapshot? Source,Snapshot? Target,bool Valid,bool Backup,string? Error);
@@ -541,8 +534,9 @@ public partial class MainWindow : Window
         {
             CheckIdle();
             if(!File.Exists(prefs.Exe)){
+                bool picking=Landing.Visibility==Visibility.Visible;
                 Game_Click(this,new RoutedEventArgs());
-                if(!File.Exists(prefs.Exe))return;
+                if(picking || !File.Exists(prefs.Exe))return;
             }
             if(!shaders && prefs.FG>1 && prefs.ActualUpscaler=="off"){
                 if(!Confirm("Game TAAU cannot supply frame generation. Turn frame generation off and continue?"))return;
@@ -696,6 +690,10 @@ public partial class MainWindow : Window
     internal void ShowPage(int index)
     {
         if(index!=14 && incoming!=null)CancelPicture();
+        Landing.Visibility=Visibility.Collapsed;
+        SettingsShell.Visibility=Visibility.Visible;
+        if(QuickTab.IsChecked!=true && SetupTab.IsChecked!=true)QuickTab.IsChecked=true;
+        if(OutputTab.IsChecked!=true && ModeTab.IsChecked!=true)OutputTab.IsChecked=true;
         section=index;
         RtxPane.Visibility=Visibility.Collapsed;
         RenderPane.Visibility=Visibility.Visible;
@@ -761,6 +759,10 @@ public partial class MainWindow : Window
         if(InvitationVisible){
             if(e.Key==System.Windows.Input.Key.Escape){DismissInvite();e.Handled=true;}
             return;
+        }
+        if(!busy && e.Key==System.Windows.Input.Key.Escape && SettingsShell.Visibility==Visibility.Visible &&
+            !(System.Windows.Input.Keyboard.FocusedElement is ComboBox { IsDropDownOpen:true })) {
+            OpenHome(); e.Handled=true; return;
         }
         if(e.Key!=System.Windows.Input.Key.F9 || busy)return;
         if(!e.IsRepeat)Hud_Click(sender,e);

@@ -1,0 +1,13 @@
+# profile style effects lighting atmos trees cars surface samples boosted width boosted_width
+series-s FPS low low low low 0 low 1 2 512 1024
+series-s BEST low medium medium medium 1 medium 2 4 512 1024
+series-s ULTRA low high medium high 2 high 2 4 1024 2048
+auto FPS low medium low medium 1 medium 1 2 512 1024
+auto BEST medium high medium high 2 high 2 4 1024 2048
+auto ULTRA high high high ultra 4 high 4 8 1024 2048
+series-x FPS medium medium medium high 2 medium 2 4 1024 2048
+series-x BEST high high medium high 3 high 4 8 1024 2048
+series-x ULTRA high ultra high ultra 6 ultra 4 8 1024 2048
+pro-rt FPS high high high ultra 4 high 4 8 1024 2048
+pro-rt BEST ultra ultra high ultra 6 ultra 4 8 1024 2048
+pro-rt ULTRA ultra ultra ultra ultra 8 ultra 4 8 1024 2048

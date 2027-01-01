@@ -931,6 +931,7 @@ fn is_draw_scale_controlled(key: &str) -> bool {
 }
 
 fn draw_scale_value(opts: &[Opt]) -> Option<f64> {
+    // The preset starts at title distance. Only a manual draw control can scale it.
     opts.iter()
         .find(|o| o.def.target == Target::DrawScale)
         .and_then(Opt::written)
@@ -951,7 +952,7 @@ unsafe fn apply_draw_scale(block: *mut u8, opts: &[Opt], scale: Option<f64>) {
             continue;
         };
         let val = match scale {
-            None => base,
+            None | Some(1.0) => base,
             Some(s) => match o.def.key {
                 "lod_scale" => {
                     if base > 0.0 {

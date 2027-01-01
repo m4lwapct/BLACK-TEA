@@ -26,12 +26,12 @@ internal static class SetupChecks
         var enhancedEnv=Engine.StartInfo(enhanced,ampere,false,tmp).Environment;
         foreach(var mode in new[]{"Enhanced","Game","RAW"}) {
             var active=enhanced.Reflection(mode).Focus(0);
-            check(active.ReflectionMode==mode && Engine.Header(active,ampere).Contains(" | Low reflections") &&
-                !Engine.StartInfo(active,ampere,false,tmp).Environment.ContainsKey("BLACK_TEA_REFLECTIONS") &&
-                !Engine.StartInfo(active,ampere,false,tmp).Environment.ContainsKey("LARP_TITLE_DENOISERS"),
-                "FPS temporarily suspends "+mode+" reflections");
+            check(active.ReflectionMode==mode && Engine.Header(active,ampere).Contains(" | "+mode+" reflections") &&
+                Engine.StartInfo(active,ampere,false,tmp).Environment.ContainsKey("BLACK_TEA_REFLECTIONS")== (mode!="Game") &&
+                Engine.StartInfo(active,ampere,false,tmp).Environment.ContainsKey("LARP_TITLE_DENOISERS")== (mode=="RAW"),
+                "FPS applies "+mode+" reflections");
         }
-        check(enhancedEnv["BLACK_TEA_REFLECTIONS"]=="1" && !enhancedEnv.ContainsKey("LARP_TITLE_DENOISERS") &&
+        check(enhancedEnv["BLACK_TEA_REFLECTIONS"]=="enhanced" && !enhancedEnv.ContainsKey("LARP_TITLE_DENOISERS") &&
             !Engine.StartInfo(enhanced.Reflection("Game"),ampere,false,tmp).Environment.ContainsKey("BLACK_TEA_REFLECTIONS"),
             "enhanced reflections retain filtering and revert");
         var dir=Directory.CreateDirectory(Path.Combine(tmp,"runtime-checks")).FullName;

@@ -27,8 +27,8 @@ public partial class MainWindow
     static readonly string[] Upscale=["upscaler","upscaler_mode","frame_generator","frame_generation","neural_rendering","neural_rendering_scale","ray_reconstruction","reflex","frame_warp","frame_warp_reach","upscaler_sharpener","upscaler_sharpening"];
     static readonly string[] Video=["display_mode","hdr","frame_rate","gamma","panel_scale","sync_interval","scaling_mode","taa"];
     static readonly string[] World=["texture_detail","draw_scale","crowd_density","traffic_density","depth_of_field","first_person","first_person_fov","vignette","aim_vignette","dark_edges","heat_haze","motion_blur","motion_blur_limit","motion_blur_scale","rain_fix"];
-    static readonly SolidColorBrush Muted=new(Color.FromRgb(194,183,186));
-    static readonly SolidColorBrush Gold=new(Color.FromRgb(255,105,101));
+    static readonly SolidColorBrush Muted=new(Color.FromRgb(205,199,201));
+    static readonly SolidColorBrush Gold=new(Color.FromRgb(255,116,121));
 
     void AddRow(string name,string hint,FrameworkElement editor,string timing="")
     {
@@ -45,7 +45,7 @@ public partial class MainWindow
             Margin=new Thickness(0,4,0,0),MaxHeight=34,TextTrimming=TextTrimming.CharacterEllipsis,ToolTip=hint});
         editor.VerticalAlignment=VerticalAlignment.Center;editor.Height=36;
         Grid.SetColumn(editor,1);grid.Children.Add(label);grid.Children.Add(editor);
-        Rows.Children.Add(new Border{Background=new SolidColorBrush(Color.FromRgb(23,23,26)),CornerRadius=new CornerRadius(10),
+        Rows.Children.Add(new Border{Background=new SolidColorBrush(Color.FromArgb(175,34,31,34)),BorderBrush=new SolidColorBrush(Color.FromArgb(48,255,217,217)),BorderThickness=new Thickness(0,0,0,1),CornerRadius=new CornerRadius(6),
             Margin=new Thickness(0,0,0,7),Padding=section==15?new Thickness(18,8,16,8):new Thickness(18,12,16,12),Child=grid,Tag=name+" "+hint});
     }
 
@@ -223,7 +223,7 @@ public partial class MainWindow
             case 6:
                 PickRow("Scene ray tracing","Reduced keeps scene lighting and disables distant light RT shadows and Ray Reconstruction. Replaces RC10 Off. Requires DXR 1.1.",
                     ["Hardware","Reduced"],prefs.ReducedRt?"Reduced":"Hardware",v=>prefs=prefs.SetOption("sceneRt",v=="Reduced"?v:""),"Restart");
-                PickRow("Reflections","Enhanced raises mirror and reflection quality, water resolution and sample count. RAW also skips the spatial filter and can show noise. Both cost GPU time.",
+                PickRow("Reflections","Choose a reflection mode for the next launch.",
                     ["Game","RAW","Enhanced"],prefs.ReflectionMode,v=>prefs=prefs.Reflection(v),"Restart");
                 Picture(World);break;
             case 7:

@@ -292,6 +292,21 @@ class Tests
             }
             File.WriteAllLines(fgLog,["MFG Unlocker: DLL loaded","DLSS frame generation: running status=0x0 presented_each=2 most_generated=1 requested_x=4 configured_x=3 hudless=true"]);
             Check(SessionReview.Read(fgLog).Generation=="MFG loaded / DLSS-G 4x requested / 3x configured / 2x last sample","Ada requested, accepted and reported output remain distinct");
+            var legacyScale=Profile.WithValue(demo with {FocusRevision=1},"draw_scale","150%");
+            var migratedScale=legacyScale.CurrentStyle();
+            var customScale=Profile.WithValue(migratedScale,"draw_scale","125%");
+            Check(Profile.Values(migratedScale,card)["draw_scale"]=="100%" &&
+                Profile.Values(customScale.CurrentStyle(),card)["draw_scale"]=="125%",
+                "one-time distance migration and explicit manual override");
+            foreach(var model in Preferences.ConsoleChoices)
+                Check(Profile.Values(customScale.SetOption("console",model),card)["draw_scale"]=="100%", "distance reset by "+model);
+            foreach(var style in Preferences.PlayOrder)
+                Check(Profile.Values(customScale.Focus(style),card)["draw_scale"]=="100%", "distance reset by style "+style);
+            var scaleHome=Path.Combine(tmp,"scale-upgrade");
+            var scaleFile=Profile.SettingPath(legacyScale,scaleHome);
+            Profile.Merge(scaleFile,new(){["draw_scale"]="150%"});
+            Profile.Write(migratedScale,card,scaleHome);
+            Check(Profile.Read(scaleFile)["draw_scale"]=="100%","stale ini distance is replaced on upgrade");
             var ultraTest=Profile.WithValue(demo.Focus(3),"draw_scale","75%").SetOption("rawReflections","On");
             var ue=Engine.StartInfo(ultraTest,card,false,tmp);
             var bestTest=Engine.StartInfo(ultraTest.Focus(4).SetOption("rawReflections",""),card,false,tmp);
@@ -304,9 +319,9 @@ class Tests
             for(int tier=0;tier<memory.Length;tier++)
             {
                 var pc=desktop with {Gpu=desktop.Gpu with {MiB=memory[tier]}};
-                var plan=PcPresets.Apply(demo,pc,tier,true);
+                var plan=PcPresets.Apply(Profile.WithValue(demo,"draw_scale","60%"),pc,tier,true);
                 var actual=Profile.Values(plan,pc.Gpu);
-                Check(PcPresets.Recommend(pc).Tier==tier && plan.Resolution==PcPresets.Outputs[tier] &&
+                Check(actual["draw_scale"]=="100%" && PcPresets.Recommend(pc).Tier==tier && plan.Resolution==PcPresets.Outputs[tier] &&
                     plan.Model(pc.Gpu)==(tier==4?"series-x":"series-s") && plan.ActualUpscaler=="dlss" &&
                     !plan.Neural && !plan.Ray && !plan.Mfg && plan.FG==1 &&
                     Profile.Catalog.Where(o=>actual.ContainsKey(o.Key)).All(o=>o.Values.Contains(actual[o.Key])),
@@ -384,8 +399,8 @@ class Tests
                     Engine.StartInfo(fullPolicy with {Schedule=2},device,false,tmp).Environment["BLACK_TEA_VRAM"]!="full" &&
                     Engine.StartInfo(fullPolicy,device,true,tmp).Environment["BLACK_TEA_VRAM"]!="full","optional VRAM policy "+device.Name);
                 var low=Engine.StartInfo(demo.Focus(3).SetOption("console","Series S").Reflection("Enhanced"),device,false,tmp);
-                Check(!low.Environment.ContainsKey("BLACK_TEA_REFLECTIONS") && !low.Environment.ContainsKey("LARP_TEXTURE_DETAIL") &&
-                    low.Environment["BLACK_TEA_SCENE_PROFILE"]=="series-s","low profile cannot be overridden by Ultra + Enhanced");
+                Check(low.Environment["BLACK_TEA_REFLECTIONS"]=="enhanced" && !low.Environment.ContainsKey("LARP_TEXTURE_DETAIL") &&
+                    low.Environment["BLACK_TEA_SCENE_PROFILE"]=="series-s","low profile can boost reflections independently");
             }
             var proMode=demo.SetOption("console",Preferences.ProPreset);
             Check(proMode.Recovery().Pro && proMode.Recovery().MaterialAf==0 && PcPresets.Apply(proMode,desktop,2,true).Pro,
@@ -833,6 +848,7 @@ class Tests
                 foreach(var adapter in new[]{new Gpu("NVIDIA RTX 5070",12288),new Gpu("AMD Radeon RX 7800 XT",16384)}) {
                     string playHome=Path.Combine(tmp,"console-test-"+adapter.Id);
                     var preview=new MainWindow(adapter,new Preferences("","","",0,1,1).SetOption("pcPreset","Clarity").ForDevice(adapter),playHome);
+                    preview.ShowPage(0);
                     preview.Surface.Measure(new Size(1136,742));
                     preview.Surface.Arrange(new Rect(0,0,1136,742));
                     preview.Surface.UpdateLayout();
@@ -872,6 +888,25 @@ class Tests
                     Check(Preferences.Load(adapter,playHome).FullVram,"VRAM switch persists");
                     preview.SetActivity(false);
                     Check(preview.Activity.Text=="IN SESSION   /   PS5 PRO+RT   /   GIVE THE BEST","session label shows profile and priority");
+                    preview.OpenHome();
+                    for(int model=0;model<4;model++)
+                    for(int style=0;style<3;style++)
+                    for(int reflection=0;reflection<3;reflection++) {
+                        ((System.Windows.Controls.RadioButton)preview.HomeProfiles.Children[model]).IsChecked=true;
+                        ((System.Windows.Controls.RadioButton)preview.HomeStyles.Children[style]).IsChecked=true;
+                        ((System.Windows.Controls.RadioButton)preview.HomeReflections.Children[reflection]).IsChecked=true;
+                        var choice=Preferences.Load(adapter,playHome);
+                        var homeEnv=Engine.StartInfo(choice,adapter,false,playHome).Environment;
+                        Check(choice.ConsoleChoice==Preferences.ConsoleChoices[model] &&
+                            choice.PlayId==Preferences.PlayOrder[style] &&
+                            homeEnv["BLACK_TEA_SCENE_PROFILE"]==choice.SceneProfile(adapter) &&
+                            homeEnv["BLACK_TEA_FOCUS"]==Preferences.FocusNames[style] &&
+                            (homeEnv.TryGetValue("BLACK_TEA_REFLECTIONS",out var mode)?mode:"game")==new[]{"game","enhanced","raw"}[reflection] &&
+                            homeEnv.ContainsKey("LARP_TITLE_DENOISERS")== (reflection==2) &&
+                            preview.Reflections.IsEnabled && choice.ReflectionMode==new[]{"Game","Enhanced","RAW"}[reflection] &&
+                            Profile.Values(choice,adapter)["draw_scale"]=="100%",
+                            $"home profile {model} style {style} reflections {reflection} on {adapter.Name}");
+                    }
                     preview.Close();
                 }
                 // The normal executable constructs its window before Application.Run.
@@ -1128,6 +1163,17 @@ class Tests
                 view.Measure(new Size(1136,742));
                 view.Arrange(new Rect(0,0,1136,742));
                 view.UpdateLayout();
+                window.ShowPage(0);
+                window.SetupTab.IsChecked=true;
+                window.ModeTab.IsChecked=true;
+                view.Measure(new Size(1136,742));view.Arrange(new Rect(0,0,1136,742));view.UpdateLayout();
+                var optionsBitmap=new RenderTargetBitmap(1136,742,96,96,PixelFormats.Pbgra32);
+                optionsBitmap.Render(view);
+                var optionsPng=new PngBitmapEncoder();optionsPng.Frames.Add(BitmapFrame.Create(optionsBitmap));
+                using(var optionsFile=File.Create(Path.ChangeExtension(args[i+1],"options.png")))optionsPng.Save(optionsFile);
+                window.OpenHome();
+                window.HomeAction.Text="Play";
+                view.Measure(new Size(1136,742));view.Arrange(new Rect(0,0,1136,742));view.UpdateLayout();
                 var bitmap=new RenderTargetBitmap(1136,742,96,96,PixelFormats.Pbgra32);
                 bitmap.Render(view);
                 var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(bitmap));

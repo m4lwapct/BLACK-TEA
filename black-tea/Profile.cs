@@ -67,6 +67,7 @@ static class Profile
     {
         p=p.ForDevice(gpu);
         var m=new Dictionary<string,string>{
+            ["draw_scale"]="100%",
             ["upscaler"]="dlss",["upscaler_mode"]=p.DlssMode.ToLowerInvariant(),
             ["neural_rendering"]=p.Neural?"on":"off",["neural_rendering_scale"]=p.ModelPercent(gpu)+"%",
             ["ray_reconstruction"]=p.UseRayReconstruction?"on":"off",["frame_rate"]=Preferences.Caps[p.Cap],
@@ -167,7 +168,8 @@ partial record Preferences
             return (this with {Mfg=false,FG=1}).SetOption(key,value);
         var d=new Dictionary<string,string>(Launch);
         if(string.IsNullOrEmpty(value))d.Remove(key);else d[key]=value;
-        return this with {Launch=d};
+        var next=this with {Launch=d};
+        return key=="console" ? next.Reset("draw_scale") : next;
     }
     public string DataAt(string home)=>Pick("dataDir",Path.Combine(home,"data"));
     public string CacheAt(string home)=>Pick("cacheDir",Path.Combine(home,"cache"));
